@@ -65,15 +65,16 @@ abstract final class PlazaLayout {
 
   /// 種族ごとの大きさ（オーナー要望 2026-12-04「ドラゴンなどは大きく、スライムなどは小さく」）。
   /// 同じ立ち位置でも、ドラゴン＞獣＞小動物＞スライムの順に大きく立つ。
+  /// 「もっと差をつけて」（同日）で、ドラゴンはスライムの約2.3倍の背丈に広げた。
   static double familyScale(MofiFamily family) => switch (family) {
-        MofiFamily.slime => 0.78,
-        MofiFamily.critter => 0.92,
-        MofiFamily.beast => 1.08,
-        MofiFamily.dragon => 1.25,
+        MofiFamily.slime => 0.62,
+        MofiFamily.critter => 0.85,
+        MofiFamily.beast => 1.15,
+        MofiFamily.dragon => 1.45,
       };
 
   /// 大人（進化後）はベビーよりこれだけ大きい。
-  static const adultScale = 1.15;
+  static const adultScale = 1.2;
 
   /// 画像のファイル名キー（例: 'slime_01_1', 'dragon_03_2_shiny'）。
   static String spriteKey(MofiDexEntry e, int stage) =>
