@@ -639,14 +639,16 @@ class _ShareModeSheet extends StatelessWidget {
           subtitle: Text(sub, style: AppType.caption),
           onTap: () => Navigator.of(context).pop(mode),
         );
-    return Container(
-      decoration: const BoxDecoration(
-        color: AppColors.bg,
-        borderRadius: BorderRadius.vertical(top: Radius.circular(AppRadius.lg)),
+    // 地色は Material で敷く（DecoratedBox だと ListTile の押した波紋が隠れる）。
+    return Material(
+      color: AppColors.bg,
+      borderRadius: const BorderRadius.vertical(
+        top: Radius.circular(AppRadius.lg),
       ),
-      padding: const EdgeInsets.symmetric(vertical: AppSpace.md),
+      clipBehavior: Clip.antiAlias,
       child: SafeArea(
         top: false,
+        minimum: const EdgeInsets.symmetric(vertical: AppSpace.md),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
