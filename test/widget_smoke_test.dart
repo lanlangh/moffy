@@ -18,7 +18,8 @@ void main() {
     await tester.pumpWidget(host(const EggsScreen()));
     await tester.pump(); // FutureProvider 解決
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('たまご'), findsOneWidget);
+    // 上部の見出し「たまご」は出さない（下タブの名前と重複するため）。
+    expect(find.text('たまご'), findsNothing);
     expect(find.text('育成枠'), findsOneWidget);
   });
 
