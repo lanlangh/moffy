@@ -18,7 +18,8 @@ void main() {
     await tester.pumpWidget(host(const EggsScreen()));
     await tester.pump(); // FutureProvider 解決
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('たまご'), findsOneWidget);
+    // 上部の見出し「たまご」は出さない（下タブの名前と重複するため）。
+    expect(find.text('たまご'), findsNothing);
     expect(find.text('育成枠'), findsOneWidget);
   });
 
@@ -26,8 +27,27 @@ void main() {
     await tester.pumpWidget(host(const CollectionScreen()));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('図鑑'), findsOneWidget);
+    // 上部の見出し「図鑑」は出さない（下タブの名前と重複するため）。
+    expect(find.text('図鑑'), findsNothing);
     expect(find.text('図鑑達成率'), findsOneWidget);
+  });
+
+  testWidgets('CollectionScreen: 見出しが無くても、中身がステータスバーと重ならない',
+      (tester) async {
+    // ノッチ付き端末のステータスバー(47)とホームバー(34)。
+    tester.view.physicalSize = const Size(750, 1334);
+    tester.view.devicePixelRatio = 2;
+    tester.view.padding = const FakeViewPadding(top: 94, bottom: 68);
+    tester.view.viewPadding = const FakeViewPadding(top: 94, bottom: 68);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(host(const CollectionScreen()));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.byType(AppBar), findsNothing);
+    // 先頭の「図鑑達成率」はステータスバー(47)より下から始まる。
+    final top = tester.getTopLeft(find.text('図鑑達成率')).dy;
+    expect(top, greaterThanOrEqualTo(47));
   });
 
   testWidgets('QuestsScreen がモックデータで描画できる（デイリー/ウィークリー）', (tester) async {
