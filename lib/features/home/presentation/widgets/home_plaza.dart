@@ -118,10 +118,8 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
                                 const ColoredBox(color: AppColors.successSoft),
                           ),
                         ),
-                        for (final p in placed) ...[
-                          _shadow(p, g.imageTop),
+                        for (final p in placed)
                           _sprite(p, g.imageTop, stage2Count),
-                        ],
                       ],
                     ),
                   ),
@@ -215,24 +213,21 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
     );
   }
 
-  Widget _shadow(PlacedMofi p, double imageTop) {
-    final s = p.shadowSize;
-    return Positioned(
-      left: p.feet.dx - s.width / 2,
-      top: imageTop + p.feet.dy - s.height / 2,
-      width: s.width,
-      height: s.height,
-      child: const IgnorePointer(child: _GroundShadow()),
-    );
-  }
-
   Widget _sprite(PlacedMofi p, double imageTop, int stage2Count) {
     final frame = p.frame.shift(Offset(0, imageTop));
     final content = p.content.shift(Offset(0, imageTop));
     final name = p.entry.species.nameForStage(p.stage);
+    final s = p.shadowSize;
+    // 足元の影（枠の左上が原点）。
+    final shadow = Rect.fromCenter(
+      center: p.feet - p.frame.topLeft,
+      width: s.width,
+      height: s.height,
+    );
     return Positioned.fromRect(
       rect: frame,
       child: Stack(
+        clipBehavior: Clip.none,
         children: [
           Positioned.fill(
             child: IgnorePointer(
@@ -240,6 +235,23 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
                 PlazaLayout.spriteAsset(p.spriteKey),
                 fit: BoxFit.fill,
                 filterQuality: FilterQuality.medium,
+                // 絵が読み込めてから、影と一緒にふわっと出す（初回は読み込みに時間が
+                // かかり、影だけが先に草原に浮いて見えた / Web プレビューで確認 2026-12-04）。
+                frameBuilder: (context, child, frameNo, wasSync) =>
+                    AnimatedOpacity(
+                  opacity: frameNo == null && !wasSync ? 0 : 1,
+                  duration: const Duration(milliseconds: 250),
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Positioned.fromRect(
+                        rect: shadow,
+                        child: const _GroundShadow(),
+                      ),
+                      Positioned.fill(child: child),
+                    ],
+                  ),
+                ),
                 // 色違いの絵が無いときは通常の絵（無ければ何も出さない）。
                 errorBuilder: (context, error, stack) => p.entry.isShiny
                     ? Image.asset(
