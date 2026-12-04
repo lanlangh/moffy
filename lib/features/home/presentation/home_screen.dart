@@ -20,6 +20,7 @@ import 'widgets/active_egg_panel.dart';
 import 'widgets/app_usage_chips.dart';
 import 'widgets/daily_result_card.dart';
 import 'widgets/home_activity.dart';
+import 'widgets/home_plaza.dart';
 import 'widgets/usual_minutes_sheet.dart';
 import 'widgets/warmup_celebration.dart';
 
@@ -128,88 +129,135 @@ class _HomeBody extends StatelessWidget {
         // オフライン上端バー（S8 / SCREEN_FLOWS §7）。
         if (state.isOffline) const OfflineBar(),
         Expanded(
-          child: RefreshIndicator(
-            onRefresh: onRefresh,
-            color: AppColors.primary,
-            child: ListView(
-              controller: scrollController,
-              padding: const EdgeInsets.all(AppSpace.lg),
-              children: [
-                _TopBar(state: state),
-                const SizedBox(height: AppSpace.xl),
-
-                // F-01 付与成功: 祝福カード（初日体験 / S1）。未対象/エラー/オフラインは出さない。
-                if (state.showWarmupCelebration) ...[
-                  WarmupCelebration(grant: state.warmupGrant!),
-                  const SizedBox(height: AppSpace.xl),
-                ],
-
-                // 主役: 育成卵（5段階＋段階アップ演出）or 空枠誘導（§5-2）。
-                ActiveEggPanel(
-                  state: state,
-                  onSetEgg: () => context.go(AppTab.eggs.path),
-                  // 孵化できる状態のときだけ出る。たまご画面へ送る（そこで卵をタップ）。
-                  onHatch: () => context.go(AppTab.eggs.path),
-                ),
-                const SizedBox(height: AppSpace.xl),
-
-                // きのうの結果＋きょうのペース（0018 §4-5）。権限なし/未選択はこの中でフォールバック。
-                DailyResultCard(
-                  state: state,
-                  onRequestPermission: () => onRequestPermission(),
-                  hasAppSelection: hasAppSelection,
-                  onPickApps: () => onPickApps(),
-                ),
-                const SizedBox(height: AppSpace.lg),
-
-                // 今日のクエスト（ストリーク＋上位2件）＋コレクション達成率。
-                // 毎日の動機づけ・収集導線（ユーザーFB: ホームの情報量を増やす）。
-                HomeQuestsCard(
-                  onSeeAll: () => context.go(AppTab.quests.path),
-                ),
-                const SizedBox(height: AppSpace.lg),
-                HomeCollectionCard(
-                  onOpen: () => context.go(AppTab.collection.path),
-                ),
-                const SizedBox(height: AppSpace.lg),
-
-                // プレミアム導線（非プレミアムのみ表示・実提供特典のみ訴求 / 磨き込み②）。
-                // 非表示時（加入者）は shrink し、上の間隔だけ残る（二重の空きを作らない）。
-                HomePremiumCard(
-                  onOpen: () => context.push(
-                    PaywallScreen.pathWithSource(PaywallSource.home),
+          child: LayoutBuilder(
+            builder: (context, constraints) => RefreshIndicator(
+              onRefresh: onRefresh,
+              color: AppColors.primary,
+              child: ListView(
+                controller: scrollController,
+                padding: EdgeInsets.zero,
+                children: [
+                  // 開いたときに見える1画面は「広場」（オーナー要望・承認 2026-12-04）。
+                  // 「Moffy」とポイントは今までどおり一番上（広場の上に重ねる）。
+                  HomePlaza(
+                    height: constraints.maxHeight,
+                    topBar: _TopBar(state: state),
+                    canHatch: state.activeEgg?.canHatch ?? false,
+                    onOpenEggs: () => context.go(AppTab.eggs.path),
+                    onOpenCollection: () => context.go(AppTab.collection.path),
                   ),
-                ),
-
-                // 対象4アプリ別の利用時間（権限ありかつ取得済みのみ）。
-                // ⚠️ アプリ別内訳が取れるのは Android（exactMinutes）だけ。iOS は
-                //    アプリを識別できず全アプリ0分のチップが4枚並んでいた
-                //    （削減できているのに「0分」と出る嘘 / docs/IOS_SCREENTIME.md）。
-                //    Platform.isIOS ではなく計測モードで分岐する（Web/テストでも壊れない）。
-                if (!state.isPermissionMissing && state.todayUsage != null) ...[
-                  if (state.todayUsage!.mode == UsageMode.exactMinutes) ...[
-                    Text('アプリ別', style: AppType.bodyStrong),
-                    const SizedBox(height: AppSpace.sm),
-                    AppUsageChips(
-                      perAppMinutes: state.todayUsage!.perAppMinutes,
-                      mode: state.todayUsage!.mode,
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      AppSpace.lg,
+                      AppSpace.sm,
+                      AppSpace.lg,
+                      AppSpace.lg,
                     ),
-                    const SizedBox(height: AppSpace.lg),
-                  ] else ...[
-                    Text(
-                      'iPhoneではスクリーンタイムの仕組み上、アプリごとの内訳は取得できません。'
-                      '合計時間だけを見ています。',
-                      style: AppType.caption,
+                    child: _HomeCards(
+                      state: state,
+                      onRequestPermission: onRequestPermission,
+                      hasAppSelection: hasAppSelection,
+                      onPickApps: onPickApps,
                     ),
-                    const SizedBox(height: AppSpace.lg),
-                  ],
+                  ),
                 ],
-                // 「卵を育てる」CTAは撤去（下タブ「たまご」＋空状態の「卵をセットする」と
-                // 重複していたため / ユーザーFB）。育成はたまごタブに集約。
-              ],
+              ),
             ),
           ),
         ),
+      ],
+    );
+  }
+}
+
+/// 広場の下に続くカード（少し下にスクロールすると見える）。
+class _HomeCards extends StatelessWidget {
+  const _HomeCards({
+    required this.state,
+    required this.onRequestPermission,
+    required this.hasAppSelection,
+    required this.onPickApps,
+  });
+
+  final HomeState state;
+  final Future<void> Function() onRequestPermission;
+  final bool hasAppSelection;
+  final Future<void> Function() onPickApps;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // F-01 付与成功: 祝福カード（初日体験 / S1）。未対象/エラー/オフラインは出さない。
+        if (state.showWarmupCelebration) ...[
+          WarmupCelebration(grant: state.warmupGrant!),
+          const SizedBox(height: AppSpace.xl),
+        ],
+
+        // 育成卵（5段階＋段階アップ演出）or 空枠誘導（§5-2）。広場のすぐ下に置く
+        // （主役は広場に譲った。オーナー 2026-12-04「たまごパネルはあってもいい」）。
+        ActiveEggPanel(
+          state: state,
+          onSetEgg: () => context.go(AppTab.eggs.path),
+          // 孵化できる状態のときだけ出る。たまご画面へ送る（そこで卵をタップ）。
+          onHatch: () => context.go(AppTab.eggs.path),
+        ),
+        const SizedBox(height: AppSpace.xl),
+
+        // きのうの結果＋きょうのペース（0018 §4-5）。権限なし/未選択はこの中でフォールバック。
+        DailyResultCard(
+          state: state,
+          onRequestPermission: () => onRequestPermission(),
+          hasAppSelection: hasAppSelection,
+          onPickApps: () => onPickApps(),
+        ),
+        const SizedBox(height: AppSpace.lg),
+
+        // 今日のクエスト（ストリーク＋上位2件）＋コレクション達成率。
+        // 毎日の動機づけ・収集導線（ユーザーFB: ホームの情報量を増やす）。
+        HomeQuestsCard(
+          onSeeAll: () => context.go(AppTab.quests.path),
+        ),
+        const SizedBox(height: AppSpace.lg),
+        HomeCollectionCard(
+          onOpen: () => context.go(AppTab.collection.path),
+        ),
+        const SizedBox(height: AppSpace.lg),
+
+        // プレミアム導線（非プレミアムのみ表示・実提供特典のみ訴求 / 磨き込み②）。
+        // 非表示時（加入者）は shrink し、上の間隔だけ残る（二重の空きを作らない）。
+        HomePremiumCard(
+          onOpen: () => context.push(
+            PaywallScreen.pathWithSource(PaywallSource.home),
+          ),
+        ),
+
+        // 対象4アプリ別の利用時間（権限ありかつ取得済みのみ）。
+        // ⚠️ アプリ別内訳が取れるのは Android（exactMinutes）だけ。iOS は
+        //    アプリを識別できず全アプリ0分のチップが4枚並んでいた
+        //    （削減できているのに「0分」と出る嘘 / docs/IOS_SCREENTIME.md）。
+        //    Platform.isIOS ではなく計測モードで分岐する（Web/テストでも壊れない）。
+        if (!state.isPermissionMissing && state.todayUsage != null) ...[
+          if (state.todayUsage!.mode == UsageMode.exactMinutes) ...[
+            Text('アプリ別', style: AppType.bodyStrong),
+            const SizedBox(height: AppSpace.sm),
+            AppUsageChips(
+              perAppMinutes: state.todayUsage!.perAppMinutes,
+              mode: state.todayUsage!.mode,
+            ),
+            const SizedBox(height: AppSpace.lg),
+          ] else ...[
+            Text(
+              'iPhoneではスクリーンタイムの仕組み上、アプリごとの内訳は取得できません。'
+              '合計時間だけを見ています。',
+              style: AppType.caption,
+            ),
+            const SizedBox(height: AppSpace.lg),
+          ],
+        ],
+        // 「卵を育てる」CTAは撤去（下タブ「たまご」＋空状態の「卵をセットする」と
+        // 重複していたため / ユーザーFB）。育成はたまごタブに集約。
       ],
     );
   }
