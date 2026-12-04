@@ -12,6 +12,7 @@ import '../../../core/usage/usage_models.dart';
 import '../../../core/usage/usage_providers.dart';
 import '../../../core/widgets/common_widgets.dart';
 import '../../../core/widgets/state_views.dart';
+import '../../collection/data/collection_repository.dart';
 import '../../paywall/presentation/paywall_screen.dart';
 import '../data/usual_minutes_repository.dart';
 import '../domain/home_state.dart';
@@ -88,7 +89,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
           data: (state) => _HomeBody(
             state: state,
             scrollController: ref.watch(tabScrollControllerProvider(AppTab.home)),
-            onRefresh: controller.refresh,
+            // 引っ張って更新では、広場の Mofi（図鑑）も読み直す（読み込みに失敗した
+            // ままにならないように / Codex レビュー 2026-12-04）。
+            onRefresh: () {
+              ref.invalidate(collectionStateProvider);
+              return controller.refresh();
+            },
             onRequestPermission: controller.requestPermissionAndReload,
             // 判定できるまで（loading/error）は警告を出さない側に倒す。
             hasAppSelection:

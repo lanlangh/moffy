@@ -28,12 +28,17 @@ String buildPlazaShareText(int mofiCount) =>
 /// こうすると「広場ぜんたい」も作れ、画面上のボタンや札が画像に写り込まない。
 ///
 /// [window] は「いま見えている範囲」を絵の座標（高さ=1）で表したもの。null なら全体。
+/// 見えている範囲は切り取らずにそのまま写す（画像の縦の長さを範囲の縦横比に合わせる）。
+/// 以前は 9:16 に合わせて上を削っており、画面で見た景色と違っていた（Codex レビュー 2026-12-04）。
 Future<Uint8List?> renderPlazaShareImage({
   required List<MofiDexEntry> residents,
   required int stage2Count,
   required int mofiCount,
   Rect? window,
 }) async {
+  // デコードした画像はネイティブ/GPU のメモリを持つので、終わったら必ず解放する
+  // （繰り返しシェアしても溜まらないように / Codex レビュー 2026-12-04）。
+  final decoded = <ui.Image>[];
   try {
     const world = 1000.0; // 描画用の絵の高さ（任意の基準値）
     final placed = PlazaLayout.place(
@@ -42,21 +47,29 @@ Future<Uint8List?> renderPlazaShareImage({
       stage2Count: stage2Count,
     );
     final background = await _loadImage(PlazaLayout.backgroundAsset);
+    decoded.add(background);
     final sprites = <String, ui.Image>{};
     for (final p in placed) {
-      sprites[p.spriteKey] ??= await _loadSprite(p);
+      if (sprites.containsKey(p.spriteKey)) continue;
+      final img = await _loadSprite(p);
+      decoded.add(img);
+      sprites[p.spriteKey] = img;
     }
 
     const width = 1080.0;
-    final height = window == null ? 1350.0 : 1920.0;
     const header = 150.0;
     const footer = 120.0;
-    final area = Rect.fromLTWH(0, header, width, height - header - footer);
-    final source = PlazaLayout.coverCrop(
-      window ??
-          const Rect.fromLTWH(0, 0, PlazaLayout.backgroundAspect, 1),
-      area.width / area.height,
-    );
+    // 全体は絵の縦横比（正方形）でちょうど 1080×1350（4:5）。見えている範囲は、
+    // その縦横比のまま縦の長さを決める（ふつうのスマホでほぼ 9:19 前後）。
+    final target = window ??
+        const Rect.fromLTWH(0, 0, PlazaLayout.backgroundAspect, 1);
+    final areaHeight = (width * target.height / target.width)
+        .clamp(width * 0.5, width * 2.4)
+        .roundToDouble();
+    final height = header + areaHeight + footer;
+    final area = Rect.fromLTWH(0, header, width, areaHeight);
+    // 上の clamp に掛かる極端な縦横比のときだけ切り取りが起きる。
+    final source = PlazaLayout.coverCrop(target, area.width / area.height);
 
     final recorder = ui.PictureRecorder();
     final canvas = Canvas(recorder);
@@ -147,14 +160,19 @@ Future<Uint8List?> renderPlazaShareImage({
       align: _Align.center,
     );
 
-    final image = await recorder
-        .endRecording()
-        .toImage(width.round(), height.round());
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(width.round(), height.round());
+    picture.dispose();
+    decoded.add(image);
     final data = await image.toByteData(format: ui.ImageByteFormat.png);
     return data?.buffer.asUint8List();
   } catch (e, st) {
     Log.e('renderPlazaShareImage failed', error: e, stack: st);
     return null;
+  } finally {
+    for (final img in decoded) {
+      img.dispose();
+    }
   }
 }
 
@@ -182,7 +200,11 @@ void _paintText(
 Future<ui.Image> _loadImage(String asset) async {
   final data = await rootBundle.load(asset);
   final codec = await ui.instantiateImageCodec(data.buffer.asUint8List());
-  return (await codec.getNextFrame()).image;
+  try {
+    return (await codec.getNextFrame()).image;
+  } finally {
+    codec.dispose();
+  }
 }
 
 /// 色違いの絵が無いときは通常の絵で描く（画面の広場と同じ扱い）。

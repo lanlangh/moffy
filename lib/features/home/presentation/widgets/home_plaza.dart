@@ -71,7 +71,11 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
 
   @override
   Widget build(BuildContext context) {
-    final collection = ref.watch(collectionStateProvider).valueOrNull;
+    final async = ref.watch(collectionStateProvider);
+    final collection = async.valueOrNull;
+    // 読み込みに失敗して前の値も無いとき（読み込み中とは区別する。区別しないと、
+    // 失敗したまま「誰もいない広場」に見え続ける / Codex レビュー 2026-12-04）。
+    final loadFailed = async.hasError && !async.hasValue;
     final residents = collection == null
         ? const <MofiDexEntry>[]
         : PlazaLayout.pickResidents(collection.entries);
@@ -97,12 +101,12 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
                   controller: controller,
                   physics: const ClampingScrollPhysics(),
                   child: SizedBox(
-                    width: g.worldWidth,
+                    width: g.contentWidth,
                     height: widget.height,
                     child: Stack(
                       children: [
                         Positioned(
-                          left: 0,
+                          left: g.worldLeft,
                           top: g.imageTop,
                           width: g.worldWidth,
                           height: g.imageHeight,
@@ -119,7 +123,11 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
                           ),
                         ),
                         for (final p in placed)
-                          _sprite(p, g.imageTop, stage2Count),
+                          _sprite(
+                            p,
+                            Offset(g.worldLeft, g.imageTop),
+                            stage2Count,
+                          ),
                       ],
                     ),
                   ),
@@ -149,7 +157,13 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
                   children: [
                     widget.topBar,
                     const SizedBox(height: AppSpace.sm),
-                    _chips(collection, residents, stage2Count, g),
+                    _chips(
+                      collection,
+                      residents,
+                      stage2Count,
+                      g,
+                      loadFailed: loadFailed,
+                    ),
                   ],
                 ),
               ),
@@ -181,8 +195,9 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
     CollectionState? c,
     List<MofiDexEntry> residents,
     int stage2Count,
-    _PlazaGeometry g,
-  ) {
+    _PlazaGeometry g, {
+    required bool loadFailed,
+  }) {
     return SizedBox(
       height: 36,
       child: Row(
@@ -196,6 +211,13 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
               onTap: widget.onOpenEggs,
             ),
           const Spacer(),
+          if (loadFailed)
+            _PlazaChip(
+              key: const Key('plaza-retry-chip'),
+              icon: Icons.refresh_rounded,
+              label: 'Mofiを読み込み直す',
+              onTap: () => ref.invalidate(collectionStateProvider),
+            ),
           if (c != null && !c.isEmpty) ...[
             _PlazaChip(
               key: const Key('plaza-count-chip'),
@@ -213,9 +235,10 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
     );
   }
 
-  Widget _sprite(PlacedMofi p, double imageTop, int stage2Count) {
-    final frame = p.frame.shift(Offset(0, imageTop));
-    final content = p.content.shift(Offset(0, imageTop));
+  /// [origin] は広場の中での絵の左上。
+  Widget _sprite(PlacedMofi p, Offset origin, int stage2Count) {
+    final frame = p.frame.shift(origin);
+    final content = p.content.shift(origin);
     final name = p.entry.species.nameForStage(p.stage);
     final s = p.shadowSize;
     // 足元の影（枠の左上が原点）。
@@ -307,14 +330,8 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
     if (mode == null || !mounted) return;
     // いま見えている範囲（絵の座標）。押した時点のスクロール位置で決める。
     final offset = _scroll?.hasClients == true ? _scroll!.offset : g.initialOffset;
-    final window = mode == PlazaShareMode.whole
-        ? null
-        : Rect.fromLTRB(
-            offset / g.imageHeight,
-            -g.imageTop / g.imageHeight,
-            (offset + g.viewWidth) / g.imageHeight,
-            (widget.height - g.imageTop) / g.imageHeight,
-          );
+    final window =
+        mode == PlazaShareMode.whole ? null : g.visibleWindow(offset);
     final shareService = ref.read(hatchShareServiceProvider);
     final messenger = ScaffoldMessenger.maybeOf(context);
     setState(() => _sharing = true);
@@ -342,6 +359,11 @@ class _HomePlazaState extends ConsumerState<HomePlaza> {
 }
 
 /// 広場の寸法。背景の絵は高さを広場に合わせ、画面より狭いときだけ幅に合わせる（下端そろえ）。
+///
+/// 横向き・横長の窓（iPhone は横向きにも回る・Web/タブレット）では、幅に合わせて
+/// 拡大しすぎると上が大きく切れ、奥の子が見える範囲の外に出る（Codex レビュー 2026-12-04）。
+/// そこで拡大は「草原と奥の山（絵の高さの下側 [_visibleBand]）が収まる」ところで止め、
+/// それでも幅が余るときは絵を真ん中に置き、左右は地色にする。
 class _PlazaGeometry {
   _PlazaGeometry(this.viewWidth, double height)
       : imageHeight = _imageHeightFor(viewWidth, height),
@@ -351,20 +373,43 @@ class _PlazaGeometry {
   final double imageHeight;
   final double _height;
 
+  /// 必ず見せたい絵の下側の割合（奥の山と城〜手前の草原）。
+  static const _visibleBand = 0.58;
+
   static double _imageHeightFor(double w, double h) {
-    final byHeight = h;
     final byWidth = w / PlazaLayout.backgroundAspect;
-    return byHeight * PlazaLayout.backgroundAspect >= w ? byHeight : byWidth;
+    if (h >= byWidth) return h; // ふつうの縦長の画面: 高さに合わせる
+    return byWidth.clamp(h, h / _visibleBand);
   }
 
   double get worldWidth => imageHeight * PlazaLayout.backgroundAspect;
+
+  /// 横スクロールする中身の幅（絵が画面より狭いときは画面の幅）。
+  double get contentWidth => worldWidth > viewWidth ? worldWidth : viewWidth;
+
+  /// 絵の左端（絵が画面より狭いときは真ん中に置く）。
+  double get worldLeft => (contentWidth - worldWidth) / 2;
 
   /// 絵の上端（0以下。幅に合わせて大きくしたときは空の上側がはみ出す）。
   double get imageTop => _height - imageHeight;
 
   double get initialOffset {
-    final max = (worldWidth - viewWidth).clamp(0.0, double.infinity);
+    final max = contentWidth - viewWidth;
     return (worldWidth * PlazaLayout.initialViewLeft).clamp(0.0, max);
+  }
+
+  /// スクロール位置 [offset] で画面に見えている範囲（絵の座標・高さ=1）。
+  Rect visibleWindow(double offset) {
+    const maxU = PlazaLayout.backgroundAspect;
+    final left = ((offset - worldLeft) / imageHeight).clamp(0.0, maxU);
+    final right =
+        ((offset + viewWidth - worldLeft) / imageHeight).clamp(0.0, maxU);
+    return Rect.fromLTRB(
+      left,
+      -imageTop / imageHeight,
+      right,
+      (_height - imageTop) / imageHeight,
+    );
   }
 }
 

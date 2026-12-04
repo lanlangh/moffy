@@ -155,8 +155,11 @@ void main() {
       required int found,
       bool canHatch = false,
       VoidCallback? onOpenEggs,
+      Size screen = const Size(390, 844),
+      double height = 700,
+      bool fail = false,
     }) async {
-      tester.view.physicalSize = const Size(390 * 3, 844 * 3);
+      tester.view.physicalSize = screen * 3;
       tester.view.devicePixelRatio = 3;
       addTearDown(tester.view.reset);
       final state = CollectionState(
@@ -167,13 +170,15 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
-            collectionStateProvider.overrideWith((ref) async => state),
+            collectionStateProvider.overrideWith(
+              (ref) async => fail ? throw Exception('offline') : state,
+            ),
           ],
           child: MaterialApp(
             home: Scaffold(
               body: SingleChildScrollView(
                 child: HomePlaza(
-                  height: 700,
+                  height: height,
                   topBar: const Text('Moffy'),
                   canHatch: canHatch,
                   onOpenEggs: onOpenEggs ?? () {},
@@ -241,6 +246,27 @@ void main() {
     testWidgets('孵化できる卵が無ければ札は出ない', (tester) async {
       await pumpPlaza(tester, found: 3);
       expect(find.byKey(const Key('plaza-hatch-chip')), findsNothing);
+    });
+
+    testWidgets('横向き（横長の画面）でも、全員の足元が広場の中に収まる', (tester) async {
+      await pumpPlaza(
+        tester,
+        found: 12,
+        screen: const Size(844, 390),
+        height: 330,
+      );
+      expect(sprites(), findsNWidgets(12));
+      for (final e in sprites().evaluate()) {
+        final r = tester.getRect(find.byWidget(e.widget));
+        expect(r.bottom, inInclusiveRange(0, 330));
+      }
+    });
+
+    testWidgets('Mofi の読み込みに失敗したら「読み込み直す」を出す（空の広場に見せない）', (tester) async {
+      await pumpPlaza(tester, found: 3, fail: true);
+      expect(find.byKey(const Key('plaza-retry-chip')), findsOneWidget);
+      expect(find.text('ここはMofiたちの広場'), findsNothing);
+      expect(find.byKey(const Key('plaza-share')), findsNothing);
     });
 
     testWidgets('シェアを押すと「広場ぜんたい」「いま見えている範囲」を選べる', (tester) async {
