@@ -58,7 +58,6 @@ void main() {
           centerX: 300,
           feetY: 600,
           size: 100,
-          adult: false,
         );
         final s = f.width / b.width;
         final contentBottom = f.top + b.bottom * s;
@@ -80,10 +79,43 @@ void main() {
         centerX: 0,
         feetY: 0,
         size: 100,
-        adult: false,
       );
       final s = f.width / wide.width;
       expect((wide.right - wide.left) * s, closeTo(80 * 1.35, 0.001));
+    });
+
+    test('種族で大きさが違う: ドラゴン＞獣＞小動物＞スライム、大人はベビーより大きい', () {
+      double heightOf(MofiFamily family, int stage) {
+        final e = MofiDexEntry(
+          species: kMofiSpeciesSeed.firstWhere((s) => s.family == family),
+          isShiny: false,
+          discovered: true,
+          discoveredAt: DateTime(2026, 11, 1),
+          obtainedCount: stage == 2 ? 3 : 1,
+        );
+        final p = PlazaLayout.place(
+          [e],
+          imageHeight: 700,
+          stage2Count: 3,
+        ).single;
+        return p.content.height;
+      }
+
+      final dragon = heightOf(MofiFamily.dragon, 1);
+      final beast = heightOf(MofiFamily.beast, 1);
+      final critter = heightOf(MofiFamily.critter, 1);
+      final slime = heightOf(MofiFamily.slime, 1);
+      // 横に広い絵は幅で縮むことがあるので、高さではなく倍率の並びで比べる。
+      expect(PlazaLayout.familyScale(MofiFamily.dragon),
+          greaterThan(PlazaLayout.familyScale(MofiFamily.beast)),);
+      expect(PlazaLayout.familyScale(MofiFamily.beast),
+          greaterThan(PlazaLayout.familyScale(MofiFamily.critter)),);
+      expect(PlazaLayout.familyScale(MofiFamily.critter),
+          greaterThan(PlazaLayout.familyScale(MofiFamily.slime)),);
+      expect(dragon, greaterThan(slime));
+      expect(beast, greaterThan(slime));
+      expect(critter, greaterThan(slime));
+      expect(heightOf(MofiFamily.slime, 2), greaterThan(slime));
     });
 
     test('発見済みだけを、新しい順に12匹まで選ぶ', () {

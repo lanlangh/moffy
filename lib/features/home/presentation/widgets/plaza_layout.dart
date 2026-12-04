@@ -63,6 +63,18 @@ abstract final class PlazaLayout {
     return found.take(maxResidents).toList();
   }
 
+  /// 種族ごとの大きさ（オーナー要望 2026-12-04「ドラゴンなどは大きく、スライムなどは小さく」）。
+  /// 同じ立ち位置でも、ドラゴン＞獣＞小動物＞スライムの順に大きく立つ。
+  static double familyScale(MofiFamily family) => switch (family) {
+        MofiFamily.slime => 0.78,
+        MofiFamily.critter => 0.92,
+        MofiFamily.beast => 1.08,
+        MofiFamily.dragon => 1.25,
+      };
+
+  /// 大人（進化後）はベビーよりこれだけ大きい。
+  static const adultScale = 1.15;
+
   /// 画像のファイル名キー（例: 'slime_01_1', 'dragon_03_2_shiny'）。
   static String spriteKey(MofiDexEntry e, int stage) =>
       '${e.species.id}_$stage${e.isShiny ? '_shiny' : ''}';
@@ -99,7 +111,7 @@ abstract final class PlazaLayout {
             centerX: spot.x * imageWidth,
             feetY: spot.feetY * imageHeight,
             size: spot.size * imageHeight,
-            adult: stage == 2,
+            scale: familyScale(e.species.family) * (stage == 2 ? adultScale : 1),
           ),
           bounds: b,
         ),
@@ -109,18 +121,18 @@ abstract final class PlazaLayout {
     return placed;
   }
 
-  /// 画像1枚の表示枠。絵の部分（不透明部分）の高さを [size] の8割にそろえ、
+  /// 画像1枚の表示枠。絵の部分（不透明部分）の高さを [size] の8割×[scale] にそろえ、
   /// 横に広い絵（翼を広げたドラゴン等）は幅が高さの1.35倍を超えないよう縮める。
   /// 絵の部分の下端が [feetY]、左右の中心が [centerX] に来る。
-  /// 大人は1割弱大きく（進化して大きくなった感じを出す）。
+  /// [scale] は種族と進化段階による大きさの差（[familyScale]・[adultScale]）。
   static Rect spriteFrame({
     required MofiSpriteBounds bounds,
     required double centerX,
     required double feetY,
     required double size,
-    required bool adult,
+    double scale = 1.0,
   }) {
-    final target = size * 0.80 * (adult ? 1.08 : 1.0);
+    final target = size * 0.80 * scale;
     final cw = (bounds.right - bounds.left).toDouble();
     final ch = (bounds.bottom - bounds.top).toDouble();
     var s = target / ch;
