@@ -17,7 +17,7 @@
 --
 -- 変更一覧:
 --   DDL   profiles.egg_stamps / welcome_eggs_granted_at / premium_egg_last_at / premium_first_egg_at
---         entitlements.premium_since（+ トリガー trg_entitlements_premium_since）
+--         entitlements.premium_since / premium_ended_at（+ トリガー trg_entitlements_premium_since）
 --         egg_grants（卵を配った記録。二重付与を防ぐ一意キー。クライアントは読めない）
 --   設定  app_config: egg_growth_mode / egg_welcome_fill / egg_stamp / premium_egg / gem_egg_cost
 --   既存関数（機械抽出して置換）
@@ -29,7 +29,8 @@
 --         fn_eggs_enforce_storage_cap … 0010 版。加入判定で期限も見る
 --   新設（内部専用）
 --         fn_is_premium_active / fn_roll_egg_rarity / fn_grant_welcome_eggs /
---         fn_egg_stamp_progress / fn_premium_egg_state / fn_entitlements_track_premium_since
+--         fn_egg_stamp_progress / fn_premium_egg_state / fn_entitlements_track_premium_since /
+--         fn_cfg_field_int（設定の数値を安全に読む）
 --   新設（アプリが呼ぶ入口）
 --         fn_egg_supply_status / fn_claim_stamp_egg / fn_claim_premium_eggs / fn_buy_premium_egg
 --
@@ -86,6 +87,7 @@
 --   ③ drop trigger if exists trg_entitlements_premium_since on public.entitlements;
 --      drop function if exists public.fn_entitlements_track_premium_since();
 --      drop function if exists public.fn_is_premium_active(uuid);   -- ①のあと（保管上限が使う）
+--      drop function if exists public.fn_cfg_field_int(jsonb, text, integer);   -- ②のあと
 --   ④ app_config の新しいキー（egg_growth_mode / egg_welcome_fill / egg_stamp / premium_egg /
 --      gem_egg_cost）は残して無害（旧関数は読まない）。
 --   ⑤ 追加した列と egg_grants は残して無害。**配った卵は取り上げない**
@@ -126,12 +128,22 @@ comment on column public.profiles.premium_first_egg_at is
 -- 列権限: profiles の新列はクライアントから書けない（0004 で UPDATE は display_name のみ /
 -- 0011 で INSERT は剥奪済み）。読むのは本人 select で可。
 
--- 今回の加入が始まった時刻。たまご便の時計は「最後に届けた時刻」とこれの遅いほうから数える
+-- たまご便の時計の下限。たまご便の時計は「最後に届けた時刻」とこれの遅いほうから数える
 -- （解約中のぶんは届かない / 入り直しを繰り返しても 72時間に1個を超えない）。
+--   * はじめて加入したとき … 加入した時刻。
+--   * 入り直したとき       … 「入り直した時刻 − 前の加入で、受け取らずにたまっていた時間」。
+--     ＝数えるのは**加入していた時間だけ**（外れていたあいだは1秒も数えない。前の加入で
+--       たまっていたぶんは、入り直したときに続きから数える）。§4 のトリガーが決める。
 alter table public.entitlements
   add column if not exists premium_since timestamptz;
 comment on column public.entitlements.premium_since is
-  '0020: 今回の加入が始まった時刻（trg_entitlements_premium_since が管理）。たまご便の時計の下限';
+  '0020: たまご便の時計の下限（trg_entitlements_premium_since が管理）。加入した時刻。入り直したときは「入り直した時刻 − 前の加入でたまっていた時間」';
+-- 前の加入が終わった時刻（加入中は null）。入り直したときに「前の加入でたまっていた時間」を
+-- 出すために使う。期限（expires_at）だけでは分からない場合がある（期限より前に外された行）。
+alter table public.entitlements
+  add column if not exists premium_ended_at timestamptz;
+comment on column public.entitlements.premium_ended_at is
+  '0020: 前の加入が終わった時刻（加入中は null / trg_entitlements_premium_since が管理）';
 
 -- 既に加入中の行は、適用時刻から数えはじめる（さかのぼって配らない）。
 update public.entitlements
@@ -188,11 +200,43 @@ insert into public.app_config (key, value, description) values
     '0020 最初の孵化のあと、未孵化の卵が target 個になるまで補充する（1人1回・ふつうの抽選）'),
   ('egg_stamp', '{"required":3,"bands":["great","good"]}'::jsonb,
     '0020 減らせた日スタンプ。bands の評価1回で1個、required 個でたまご1個（ふつうの抽選）'),
-  ('premium_egg', '{"interval_hours":72,"max_pending":5,"first_egg_points":300,"resume_grace_hours":72}'::jsonb,
-    '0020 プレミアムたまご便。interval_hours ごとに1個 / ためておけるのは max_pending 個 / はじめての1個は first_egg_points / resume_grace_hours 以内の更新は加入が続いていたとみなす'),
+  ('premium_egg', '{"interval_hours":72,"max_pending":5,"first_egg_points":300}'::jsonb,
+    '0020 プレミアムたまご便。interval_hours ごとに1個 / ためておけるのは max_pending 個 / はじめての1個は first_egg_points'),
   ('gem_egg_cost', '120'::jsonb,
     '0020 ジェム交換: プレミアムたまご1個に要るジェム')
 on conflict (key) do nothing;
+
+
+-- ----------------------------------------------------------------------------
+-- 2b. fn_cfg_field_int — 設定（jsonb のオブジェクト）から整数を安全に読む（内部専用）
+-- ----------------------------------------------------------------------------
+-- 値が数値でない（文字列・null・キーが無い・オブジェクトでない）ときや、桁があふれるときは
+-- p_default を返す。設定の打ち間違い（"72" と文字列で入れた等）で、確定・受け取りが例外で
+-- 止まらないようにする。下限・上限の丸めは呼び出し側でやる。
+create or replace function public.fn_cfg_field_int(
+  p_obj jsonb, p_field text, p_default integer)
+returns integer
+language plpgsql
+immutable
+security definer
+set search_path = ''
+as $$
+declare
+  v numeric;
+begin
+  if jsonb_typeof(p_obj -> p_field) is distinct from 'number' then
+    return p_default;
+  end if;
+  v := (p_obj ->> p_field)::numeric;
+  if v < -2000000000 or v > 2000000000 then
+    return p_default;
+  end if;
+  return round(v)::integer;
+end;
+$$;
+
+revoke all on function public.fn_cfg_field_int(jsonb, text, integer)
+  from public, anon, authenticated;
 
 
 -- ----------------------------------------------------------------------------
@@ -218,22 +262,32 @@ revoke all on function public.fn_is_premium_active(uuid)
 
 
 -- ----------------------------------------------------------------------------
--- 4. premium_since の管理（entitlements のトリガー）
+-- 4. premium_since / premium_ended_at の管理（entitlements のトリガー）
 -- ----------------------------------------------------------------------------
 -- entitlements を書くのは Webhook（service_role）だけ。Webhook は premium_since を送らないので、
--- ここで「加入が始まった／続いている」を判定して入れる。
---   * 加入中でない行                       … premium_since は触らない
---   * 加入が続いている（前の加入の期限から resume_grace_hours 以内に加入中へ戻った /
---     期限なしで加入中だった）             … 前の値を引き継ぐ
---   * それ以外で加入中になった（行が無かった / 前の期限から猶予を超えていた）… now()
--- 「期限切れから少し遅れて届いた更新（RENEWAL）」や「支払いの失敗（BILLING_ISSUE）でいったん
--- 外れて、すぐ払い直した人」を入り直しと見なすと、そのたびにたまっていた配達ぶんが消える。
--- 逆に、解約して何か月もたった人が入り直したときに、解約中のぶんを配ってはいけない。
--- そこで、見るのは**前の加入の期限（expires_at）だけ**にする。行が最後に書かれた時刻は
--- 見ない（解約から時間がたった行が別の通知で書き直された直後に入り直しても、続きにならない）。
--- 猶予の中で入り直しても、配達は「最後に届けた時刻から 72 時間に1個」を超えない
--- （fn_premium_egg_state の基準 = max(最後に届けた時刻, premium_since)）。
--- premium_since を明示して書いた更新（運用・テスト）はそのまま通す。
+-- ここで入れる。決まりは1つ: **たまご便の時計は、加入していた時間だけを数える**。
+--   * はじめて加入した（行が無かった / 前の加入の記録が無い）… premium_since = now()
+--   * 加入中のまま書き直された（更新・期限の延長）            … 前の値を引き継ぐ
+--   * 加入中でなくなった                                      … premium_ended_at に終わった時刻を残す
+--       - いま外された（期限より前に外す通知が来た）→ now()
+--       - 期限で切れていた（あとから失効の通知が来た）→ 前の期限（expires_at）
+--   * 入り直した（加入中でない → 加入中）
+--       premium_since = now() −「前の加入で、受け取らずにたまっていた時間」
+--       たまっていた時間 = 前の加入が終わった時刻 − max(最後に届けた時刻, 前の premium_since)
+--     ＝外れていたあいだは1秒も数えない。前の加入でたまっていたぶんは、続きから数える。
+-- なぜ「入り直したら now() に数え直す」だけにしないか:
+--   期限切れから少し遅れて届いた更新（RENEWAL）や、支払いの失敗（BILLING_ISSUE）でいったん
+--   外れて払い直した人も「加入中でない → 加入中」を通る。数え直すと、そのたびに、たまって
+--   いた配達ぶんが消える。
+-- なぜ「前の期限から何時間以内なら続きとみなす」（猶予）にしないか:
+--   猶予の中の、加入していなかった時間まで数えてしまう（設計書 §3-5「解約中のぶんは届かない」）。
+--   期限より前に外された行（期限が未来のまま）では、外れていた時間を丸ごと数えてしまう。
+-- 入り直しても、配達は「72 時間に1個」を超えない（fn_premium_egg_state の基準 =
+--   max(最後に届けた時刻, premium_since)。数えるのは加入していた時間だけ）。
+-- 購入を別の ID へ移した通知（TRANSFER）で外す行は、Webhook が premium_since を空にする
+--   （＝たまっていたぶんは引き継がない。戻ってきたら now() から）。
+-- premium_since / premium_ended_at を明示して書いた更新（運用・テスト）はそのまま通す。
+-- 設定（app_config）は読まない（設定の打ち間違いで Webhook の書き込みが止まらないように）。
 create or replace function public.fn_entitlements_track_premium_since()
 returns trigger
 language plpgsql
@@ -242,34 +296,69 @@ set search_path = ''
 as $$
 declare
   v_now        timestamptz := now();
-  v_grace      interval;
   v_new_active boolean;
-  v_continued  boolean;
+  v_old_active boolean;
+  v_end        timestamptz;   -- 前の加入が終わった時刻
+  v_last       timestamptz;   -- 最後に届けた配達ぶんの時刻
+  v_from       timestamptz;   -- 前の加入で、時計が数えはじめた時刻
 begin
   v_new_active := new.is_premium and (new.expires_at is null or new.expires_at > v_now);
-  if not v_new_active then
+
+  if tg_op = 'INSERT' then
+    if v_new_active then
+      new.premium_since := coalesce(new.premium_since, v_now);
+      new.premium_ended_at := null;
+    end if;
     return new;
   end if;
 
-  if tg_op = 'INSERT' then
-    new.premium_since := coalesce(new.premium_since, v_now);
+  v_old_active := old.is_premium and (old.expires_at is null or old.expires_at > v_now);
+
+  -- 加入中でない行: 終わった時刻だけ残す（premium_since は触らない）。
+  if not v_new_active then
+    if new.premium_ended_at is not distinct from old.premium_ended_at then
+      if v_old_active then
+        new.premium_ended_at := v_now;            -- いま外された
+      elsif old.premium_ended_at is null and old.is_premium and old.expires_at is not null then
+        new.premium_ended_at := old.expires_at;   -- 期限で切れていた（期限 <= 今）
+      end if;
+    end if;
     return new;
   end if;
+
+  -- ここから先は加入中の行。
+  new.premium_ended_at := null;
 
   -- 明示して書き換えた（運用・テスト）ときは尊重する。
   if new.premium_since is distinct from old.premium_since and new.premium_since is not null then
     return new;
   end if;
 
-  v_grace := make_interval(hours => greatest(coalesce(
-    (public.cfg('premium_egg', '{"resume_grace_hours":72}'::jsonb) ->> 'resume_grace_hours')::integer,
-    72), 0));
-  v_continued := old.premium_since is not null
-                 and ((old.is_premium and old.expires_at is null)
-                      or (old.expires_at is not null
-                          and old.expires_at > v_now - v_grace));
-  if v_continued then
-    new.premium_since := old.premium_since;
+  -- 加入中のまま書き直された（更新・期限の延長）: 引き継ぐ。
+  if v_old_active then
+    new.premium_since := coalesce(old.premium_since, v_now);
+    return new;
+  end if;
+
+  -- 入り直した。前の加入の記録が無ければ、今から数える。
+  v_end := coalesce(old.premium_ended_at,
+                    case when old.is_premium then old.expires_at end);
+  if old.premium_since is null or v_end is null then
+    new.premium_since := v_now;
+    return new;
+  end if;
+
+  -- 前の加入で、受け取らずにたまっていた時間を引き継ぐ。
+  --   プロフィール行をロックして読む（受け取りの途中の値を読まない）。受け取り側は
+  --   「プロフィール → entitlements は読むだけ」なので、ロックの待ち合いにはならない。
+  select p.premium_egg_last_at into v_last
+    from public.profiles p
+   where p.id = new.user_id
+     for update;
+  v_from := greatest(coalesce(v_last, old.premium_since), old.premium_since);
+  v_end  := least(v_end, v_now);
+  if v_end > v_from then
+    new.premium_since := v_now - (v_end - v_from);
   else
     new.premium_since := v_now;
   end if;
@@ -352,6 +441,9 @@ revoke all on function public.fn_roll_egg_rarity(text)
 -- 条件: 孵化したことがある／まだ配っていない。未孵化の卵（育成枠＋保管庫）が
 --   egg_welcome_fill.target 個になるまで、ふつうの抽選の卵を足す。
 -- 既に target 個以上持っている人は 0 個で「配った」ことにする（あとで減っても配り直さない）。
+-- 置けなかったぶんがあるときは「配った」ことにしない（設計書 §3-2「卵を置けたときだけ受け取り
+--   済みにする」）。置けたぶんだけ記録し、次の呼び出しで続きを置く。配るのは通算 target 個まで
+--   （持ち越しているあいだに卵が減っていても、通算の数は増やさない）。
 -- 戻り値: 今回置いた卵の数。
 -- 呼び出し口: fn_hatch_egg（最初の孵化の直後）/ fn_finalize_day・fn_ensure_first_egg
 --   （古いアプリのまま使っている、孵化したことのある人）/ fn_egg_supply_status（新しいアプリ）。
@@ -366,6 +458,7 @@ declare
   v_target integer;
   v_have   integer;
   v_need   integer;
+  v_given  integer;   -- これまでに配った「最初の3個」の数（置けずに持ち越したときの続き番号）
   v_rar    public.egg_rarity[];
   v_id     uuid;
   v_n      integer := 0;
@@ -388,12 +481,16 @@ begin
     return 0;
   end if;
 
-  v_target := least(greatest(coalesce(
-    (public.cfg('egg_welcome_fill', '{"target":3}'::jsonb) ->> 'target')::integer, 3), 0), 3);
+  v_target := least(greatest(public.fn_cfg_field_int(
+    public.cfg('egg_welcome_fill', '{"target":3}'::jsonb), 'target', 3), 0), 3);
   select count(*)::integer into v_have
     from public.eggs
    where user_id = p_uid and location in ('incubating', 'storage');
-  v_need := greatest(v_target - v_have, 0);
+  select count(*)::integer into v_given
+    from public.egg_grants
+   where user_id = p_uid and source = 'welcome';
+  -- 足りない数。通算で target 個までしか配らない。
+  v_need := greatest(least(v_target - v_have, v_target - v_given), 0);
 
   if v_need > 0 then
     -- 先に全部引いて、レア度の高い順に置く（良い卵から育成枠へ入る）。
@@ -404,14 +501,17 @@ begin
       v_id := public.fn_place_new_egg(p_uid, v_rar[i], 'welcome', 0);
       exit when v_id is null;   -- 置き場所が無い（育成枠も保管庫も満杯）
       insert into public.egg_grants(user_id, source, grant_key, egg_id)
-      values (p_uid, 'welcome', p_uid::text || ':welcome:' || i::text, v_id);
+      values (p_uid, 'welcome', p_uid::text || ':welcome:' || (v_given + i)::text, v_id);
       v_n := v_n + 1;
     end loop;
   end if;
 
-  update public.profiles
-     set welcome_eggs_granted_at = now()
-   where id = p_uid;
+  -- 置けたときだけ「配った」ことにする（置けなかったぶんは、次の呼び出しで続きを置く）。
+  if v_n >= v_need then
+    update public.profiles
+       set welcome_eggs_granted_at = now()
+     where id = p_uid;
+  end if;
   return v_n;
 end;
 $$;
@@ -447,7 +547,7 @@ declare
   v_egg      uuid;
 begin
   v_cfg := public.cfg('egg_stamp', '{"required":3,"bands":["great","good"]}'::jsonb);
-  v_required := greatest(coalesce((v_cfg ->> 'required')::integer, 3), 1);
+  v_required := greatest(public.fn_cfg_field_int(v_cfg, 'required', 3), 1);
   v_bands := case when jsonb_typeof(v_cfg -> 'bands') = 'array'
                   then v_cfg -> 'bands' else '["great","good"]'::jsonb end;
 
@@ -544,9 +644,9 @@ declare
 begin
   v_cfg := public.cfg('premium_egg',
     '{"interval_hours":72,"max_pending":5,"first_egg_points":300}'::jsonb);
-  v_hours     := greatest(coalesce((v_cfg ->> 'interval_hours')::integer, 72), 1);
-  v_max       := greatest(coalesce((v_cfg ->> 'max_pending')::integer, 5), 1);
-  v_first_pts := greatest(coalesce((v_cfg ->> 'first_egg_points')::integer, 300), 0);
+  v_hours     := greatest(public.fn_cfg_field_int(v_cfg, 'interval_hours', 72), 1);
+  v_max       := greatest(public.fn_cfg_field_int(v_cfg, 'max_pending', 5), 1);
+  v_first_pts := greatest(public.fn_cfg_field_int(v_cfg, 'first_egg_points', 300), 0);
   v_interval  := make_interval(hours => v_hours);
 
   select e.is_premium and (e.expires_at is null or e.expires_at > v_now), e.premium_since
@@ -569,7 +669,8 @@ begin
   v_first_pending := (v_first is null);
   v_room := v_max - (case when v_first_pending then 1 else 0 end);
 
-  -- 基準: 加入が始まる前（解約中）の時間は数えない。未来の時刻は今に寄せる。
+  -- 基準: 加入していなかった時間は数えない（premium_since は §4 のトリガーが、入り直しの
+  --   ときに「前の加入でたまっていた時間」だけ手前へ置く）。未来の時刻は今に寄せる。
   v_since  := least(coalesce(v_since, v_now), v_now);
   v_anchor := least(greatest(coalesce(v_last, v_since), v_since), v_now);
   v_raw := floor(extract(epoch from (v_now - v_anchor))
@@ -1792,6 +1893,7 @@ declare
   v_first     boolean := false;
   v_full      boolean := false;
   v_last_new  timestamptz;
+  v_con       text;
 begin
   if v_uid is null then
     raise exception 'unauthorized' using errcode = '28000';
@@ -1837,6 +1939,13 @@ begin
       v_first := true;
     exception
       when unique_violation then
+        -- 「届け済み」と読むのは、配った記録の一意キー（grant_key）に当たったときだけ。
+        -- ほかの一意制約なら本当の失敗なので、握らずに受け取りごと失敗させる
+        -- （握ると、卵が無いのに「届け済み」の印が付く）。
+        get stacked diagnostics v_con = constraint_name;
+        if v_con is distinct from 'egg_grants_grant_key_key' then
+          raise;
+        end if;
         -- 記録上は届け済み（印の列だけが空だった）。印を直して、二度と出さない。
         update public.profiles set premium_first_egg_at = now() where id = v_uid;
       when sqlstate 'MF001' then
@@ -1862,6 +1971,10 @@ begin
         v_ids := v_ids || v_egg;
       exception
         when unique_violation then
+          get stacked diagnostics v_con = constraint_name;
+          if v_con is distinct from 'egg_grants_grant_key_key' then
+            raise;   -- 配った記録の一意キー以外は本当の失敗（卵なしで時計を進めない）
+          end if;
           null;   -- この配達ぶんは届け済み。時計だけ進める。
         when sqlstate 'MF001' then
           v_full := true;

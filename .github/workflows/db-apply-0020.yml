@@ -3,13 +3,13 @@ name: DB Apply 0020 (egg economy)
 # 0020（たまごの配り方とプレミアム）をライブ DB(moffy-prod)へ **1トランザクションで** 適用する。
 #
 #   DDL    profiles.egg_stamps / welcome_eggs_granted_at / premium_egg_last_at / premium_first_egg_at
-#          entitlements.premium_since（+ トリガー）/ egg_grants（卵を配った記録）
+#          entitlements.premium_since / premium_ended_at（+ トリガー）/ egg_grants（卵を配った記録）
 #   設定   app_config: egg_growth_mode / egg_welcome_fill / egg_stamp / premium_egg / gem_egg_cost
 #   関数   fn_apply_growth（枠番号つきの育成卵すべてに加点）/ fn_finalize_day（スタンプ・最初の3個）/
 #          fn_claim_warmup（最初の卵の置き場所）/ fn_hatch_egg（メインの切り替え・最初の3個）/
 #          fn_ensure_first_egg / fn_eggs_enforce_storage_cap（加入判定で期限も見る）
 #          新設: fn_egg_supply_status / fn_claim_stamp_egg / fn_claim_premium_eggs /
-#                fn_buy_premium_egg（アプリが呼ぶ）と内部専用 6 本
+#                fn_buy_premium_egg（アプリが呼ぶ）と内部専用 7 本
 #
 # ⚠️ **DB が先・アプリ（1.4.0）が後**。1.4.0 は fn_egg_supply_status などを呼ぶので、
 #   0020 より先に出すと「たまごを手に入れる」が読み込みに失敗する。

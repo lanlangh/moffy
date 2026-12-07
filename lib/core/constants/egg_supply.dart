@@ -145,9 +145,6 @@ abstract final class EggSupply {
   /// はじめての1個に入っているポイント（`app_config.premium_egg.first_egg_points`）。
   static const int premiumFirstEggPoints = 300;
 
-  /// 加入が切れてから戻ったときの猶予（時間 / `app_config.premium_egg.resume_grace_hours`）。
-  static const int premiumResumeGraceHours = 72;
-
   /// プレミアムたまご1個に必要なジェム（`app_config.gem_egg_cost`）。
   static const int gemEggCost = 120;
 

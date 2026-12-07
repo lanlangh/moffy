@@ -55,7 +55,9 @@ void main() {
       expect(premium['interval_hours'], EggSupply.premiumEggIntervalHours);
       expect(premium['max_pending'], EggSupply.premiumEggMaxPending);
       expect(premium['first_egg_points'], EggSupply.premiumFirstEggPoints);
-      expect(premium['resume_grace_hours'], EggSupply.premiumResumeGraceHours);
+      // 「何時間以内に戻れば続きとみなす」という猶予の設定は持たない（数えるのは加入して
+      // いた時間だけ。migration 0020 のトリガーが決める）。
+      expect(premium.containsKey('resume_grace_hours'), isFalse);
       // 「3日に1個」と書くので、間隔はちょうど日単位であること。
       expect(EggSupply.premiumEggIntervalHours % 24, 0);
     });

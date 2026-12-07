@@ -62,6 +62,7 @@ declare
     'fn_egg_stamp_progress',     jsonb_build_array(false, false),
     'fn_premium_egg_state',      jsonb_build_array(false, false),
     'fn_entitlements_track_premium_since', jsonb_build_array(false, false),
+    'fn_cfg_field_int',          jsonb_build_array(false, false),
     'cfg',                       jsonb_build_array(false, false),
     'cfg_int',                   jsonb_build_array(false, false),
     'cfg_num',                   jsonb_build_array(false, false),

@@ -48,6 +48,12 @@ begin
     raise warning '[FAIL] 加入中なのに premium_since が空の行がある（たまご便の時計が始まらない）';
     v_fail := v_fail + 1;
   end if;
+  if not exists (select 1 from information_schema.columns
+                  where table_schema = 'public' and table_name = 'entitlements'
+                    and column_name = 'premium_ended_at') then
+    raise warning '[FAIL] entitlements.premium_ended_at が無い（入り直しのとき、たまっていた時間を出せない）';
+    v_fail := v_fail + 1;
+  end if;
   if to_regclass('public.egg_grants') is null then
     raise warning '[FAIL] egg_grants が無い';
     v_fail := v_fail + 1;
@@ -230,11 +236,12 @@ begin
     end if;
   end loop;
 
-  -- 内部専用（新設 6 本 + 0019 の置き場所）: 存在し、クライアントから呼べない。
+  -- 内部専用（新設 7 本 + 0019 の置き場所）: 存在し、クライアントから呼べない。
   foreach v_fn in array array[
     'public.fn_is_premium_active(uuid)', 'public.fn_roll_egg_rarity(text)',
     'public.fn_grant_welcome_eggs(uuid)', 'public.fn_egg_stamp_progress(uuid, text)',
     'public.fn_premium_egg_state(uuid)', 'public.fn_entitlements_track_premium_since()',
+    'public.fn_cfg_field_int(jsonb, text, integer)',
     'public.fn_place_new_egg(uuid, public.egg_rarity, text, integer)'] loop
     if to_regprocedure(v_fn) is null then
       raise warning '[FAIL] % が無い', v_fn;

@@ -179,6 +179,7 @@ where n.nspname = 'public'
     'fn_egg_supply_status','fn_claim_stamp_egg','fn_claim_premium_eggs','fn_buy_premium_egg',
     'fn_is_premium_active','fn_roll_egg_rarity','fn_grant_welcome_eggs',
     'fn_egg_stamp_progress','fn_premium_egg_state','fn_entitlements_track_premium_since',
+    'fn_cfg_field_int',
     'cfg','cfg_int','cfg_num','streak_multiplier')
 order by p.proname;
 ```
@@ -212,6 +213,7 @@ order by p.proname;
 | `fn_egg_stamp_progress` (内部専用 / 0020・スタンプ。呼べるとスタンプを好きなだけ進められる) | **false** | false | **true** |
 | `fn_premium_egg_state` (内部専用 / 0020・たまご便の状態) | **false** | false | **true** |
 | `fn_entitlements_track_premium_since` (トリガー専用 / 0020) | **false** | false | **true** |
+| `fn_cfg_field_int` (内部専用 / 0020・設定の数値を安全に読む) | **false** | false | **true** |
 | `cfg` / `cfg_int` / `cfg_num` (内部専用) | **false** | false | true |
 | `streak_multiplier` (内部専用) | **false** | false | true |
 

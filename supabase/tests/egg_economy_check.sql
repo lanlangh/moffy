@@ -16,7 +16,7 @@
 --   7. 加入判定 … is_premium かつ 期限が未来（保管上限）
 --   8. 卵のレア度の抽選 … egg_drop_distribution の standard / premium を使う
 --   9. 初回ボーナス … 空いている枠方式・卵1個だけに入る
---  10. premium_since の管理（更新は続き / 猶予を超えた入り直しは数え直し）
+--  10. premium_since の管理（数えるのは加入していた時間だけ / 入り直しは続きから）
 --  11. 権限（内部関数・egg_grants・新しい列）
 --  13. スタンプの手順の失敗（一時的な失敗は確定ごとやり直し / それ以外は確定を落とさない）
 --  12. 既存 RPC の戻り値（公開中の 1.3.0 が読むキーが残っている）
@@ -96,6 +96,17 @@ begin
   end if;
 end $$;
 
+-- 「期限で切れた（失効の通知はまだ来ていない）」行を作る。
+--   テストは1つのトランザクションなので時間を進められない。期限を過去へ書き換えると、
+--   トリガーは「いま外された」と読んで premium_ended_at に now() を入れる。それを空に戻して
+--   「行はそのままで、時間だけがたった」形にする（明示して書いた値はトリガーが通す）。
+create or replace function pg_temp.t_expire_naturally(p_uid uuid, p_expired_at timestamptz)
+returns void language plpgsql as $$
+begin
+  update public.entitlements set expires_at = p_expired_at where user_id = p_uid;
+  update public.entitlements set premium_ended_at = null where user_id = p_uid;
+end $$;
+
 -- 未孵化の卵の数。
 create or replace function pg_temp.t_unhatched(p_uid uuid)
 returns integer language sql stable as $$
@@ -125,7 +136,7 @@ begin
   end if;
   v := public.cfg('premium_egg');
   if (v ->> 'interval_hours')::integer <> 72 or (v ->> 'max_pending')::integer <> 5
-     or (v ->> 'first_egg_points')::integer <> 300 or (v ->> 'resume_grace_hours')::integer <> 72 then
+     or (v ->> 'first_egg_points')::integer <> 300 or v ? 'resume_grace_hours' then
     raise exception '[FAIL] premium_egg が想定と違う: %', v;
   end if;
   if public.cfg_int('gem_egg_cost', -1) <> 120 then
@@ -735,21 +746,30 @@ begin
     raise exception '[FAIL] 配達ぶんが二重に出た: %', r;
   end if;
 
-  -- 解約して猶予（72時間）を超えてから入り直す: 解約中のぶんは届かない。
-  -- はじめての1個も二度は出ない。
+  -- 解約して 100 時間たってから入り直す: 外れていたあいだのぶんは届かない。外れた時点で
+  -- たまっていた時間（1時間）だけを引き継ぐ。はじめての1個も二度は出ない。
   perform pg_temp.t_premium(u, false, now() - interval '100 hours');
   r := public.fn_claim_premium_eggs();
   if r ->> 'reason' <> 'not_premium' then
     raise exception '[FAIL] 解約後に受け取れた: %', r;
   end if;
-  update public.profiles set premium_egg_last_at = now() - interval '900 hours' where id = u;
+  --   「100 時間前に外れた」形にそろえる: 加入は 173 時間前・最後に届けたのは 101 時間前・
+  --   外れたのは 100 時間前（＝外れた時点でたまっていたのは 1 時間）。
+  update public.entitlements
+     set premium_since = now() - interval '173 hours',
+         premium_ended_at = now() - interval '100 hours'
+   where user_id = u;
+  update public.profiles set premium_egg_last_at = now() - interval '101 hours' where id = u;
   perform pg_temp.t_premium(u, true, now() + interval '30 days');
-  if (select premium_since from public.entitlements where user_id = u) is distinct from now() then
-    raise exception '[FAIL] 入り直しで premium_since が数え直されていない';
+  if (select premium_since from public.entitlements where user_id = u)
+       is distinct from now() - interval '1 hour'
+     or (select premium_ended_at from public.entitlements where user_id = u) is not null then
+    raise exception '[FAIL] 入り直しで、時計が「たまっていた1時間ぶんだけ手前」になっていない: %',
+      (select premium_since from public.entitlements where user_id = u);
   end if;
   s := public.fn_egg_supply_status() -> 'premium';
   if (s ->> 'pending')::integer <> 0 or (s ->> 'first_pending')::boolean
-     or (s ->> 'next_at')::timestamptz <> now() + interval '72 hours' then
+     or (s ->> 'next_at')::timestamptz <> now() + interval '71 hours' then
     raise exception '[FAIL] 入り直した直後に解約中のぶんが届く／はじめての1個がもう一度出る: %', s;
   end if;
 
@@ -865,6 +885,31 @@ begin
     raise exception '[FAIL] 届いた卵の記録が2件でない';
   end if;
   raise notice '=== 5b. たまご便（置けたぶんだけ届く / 残りは消えない / 時計は置けたぶんだけ進む）PASS ===';
+end $$;
+
+-- 5c. 配った記録だけが先にあるとき（印の列・時計が遅れていた）: 卵は出さず、印と時計を直す
+do $$
+declare
+  u uuid := '00000000-0000-0000-0000-00000000c046';
+  r jsonb;
+begin
+  perform pg_temp.t_user(u);
+  perform pg_temp.t_premium(u, true, now() + interval '30 days', now() - interval '80 hours');
+  -- はじめての1個と、最初の配達ぶん（加入 + 72時間）は、記録の上では届け済み。
+  insert into public.egg_grants(user_id, source, grant_key)
+  values (u, 'premium_first', u::text || ':premium_first');
+  insert into public.egg_grants(user_id, source, grant_key)
+  values (u, 'premium', u::text || ':premium:'
+          || to_char((now() - interval '8 hours') at time zone 'UTC', 'YYYYMMDD"T"HH24MISS'));
+  r := public.fn_claim_premium_eggs();
+  if (r ->> 'granted')::integer <> 0
+     or exists (select 1 from public.eggs where user_id = u)
+     or (select premium_first_egg_at from public.profiles where id = u) is null
+     or (select premium_egg_last_at from public.profiles where id = u)
+          is distinct from now() - interval '8 hours' then
+    raise exception '[FAIL] 記録が先にある配達ぶんで、卵が出た／印・時計が直っていない: %', r;
+  end if;
+  raise notice '=== 5c. たまご便（記録が先にある配達ぶんは二度出さない・印と時計を直す）PASS ===';
 end $$;
 
 -- ----------------------------------------------------------------------------
@@ -1171,23 +1216,29 @@ begin
 end $$;
 
 -- ----------------------------------------------------------------------------
--- 10. premium_since の管理（entitlements のトリガー）
+-- 10. premium_since / premium_ended_at の管理（entitlements のトリガー）
+--     決まり: たまご便の時計は、加入していた時間だけを数える。
 -- ----------------------------------------------------------------------------
 do $$
 declare
-  u uuid := '00000000-0000-0000-0000-00000000c081';
+  u  uuid := '00000000-0000-0000-0000-00000000c081';
+  u2 uuid := '00000000-0000-0000-0000-00000000c082';
   v_old timestamptz := now() - interval '200 hours';
   v timestamptz;
+  s jsonb;
+  i integer;
 begin
   perform pg_temp.t_user(u);
   -- 未加入の行: 入らない。
   perform pg_temp.t_premium(u, false, null);
-  if (select premium_since from public.entitlements where user_id = u) is not null then
-    raise exception '[FAIL] 未加入の行に premium_since が入った';
+  if (select premium_since from public.entitlements where user_id = u) is not null
+     or (select premium_ended_at from public.entitlements where user_id = u) is not null then
+    raise exception '[FAIL] 未加入の行に premium_since / premium_ended_at が入った';
   end if;
   -- 加入: 今の時刻。
   perform pg_temp.t_premium(u, true, now() + interval '30 days');
-  if (select premium_since from public.entitlements where user_id = u) is distinct from now() then
+  if (select premium_since from public.entitlements where user_id = u) is distinct from now()
+     or (select premium_ended_at from public.entitlements where user_id = u) is not null then
     raise exception '[FAIL] 加入で premium_since が入っていない';
   end if;
   -- 続いている加入の更新（期限が延びるだけ）: 引き継ぐ。
@@ -1196,60 +1247,188 @@ begin
   if (select premium_since from public.entitlements where user_id = u) is distinct from v_old then
     raise exception '[FAIL] 更新で premium_since が変わった';
   end if;
-  -- 期限を少し過ぎてから届いた更新（猶予の中）: 引き継ぐ。
-  update public.entitlements set expires_at = now() - interval '10 hours' where user_id = u;
-  perform pg_temp.t_premium(u, true, now() + interval '30 days');
-  if (select premium_since from public.entitlements where user_id = u) is distinct from v_old then
-    raise exception '[FAIL] 猶予の中の更新で premium_since が数え直された';
-  end if;
-  -- 支払いの失敗などでいったん外れて、猶予の中で戻った: 引き継ぐ。
-  perform pg_temp.t_premium(u, false, now() - interval '10 hours');
-  if (select premium_since from public.entitlements where user_id = u) is distinct from v_old then
-    raise exception '[FAIL] 外れたときに premium_since が消えた';
-  end if;
-  perform pg_temp.t_premium(u, true, now() + interval '30 days');
-  if (select premium_since from public.entitlements where user_id = u) is distinct from v_old then
-    raise exception '[FAIL] 猶予の中で戻ったのに数え直された';
-  end if;
-  -- 猶予（72時間）を超えてから入り直した: 数え直す。
-  perform pg_temp.t_premium(u, false, now() - interval '100 hours');
-  -- 別の通知で行が書き直されても（期限は古いまま）、続きにはならない。
-  update public.entitlements set last_synced_at = now() where user_id = u;
+
+  -- (A) 期限で切れた（失効の通知は来ていない）あと、遅れて更新が届いた:
+  --     切れてからの 10 時間は数えない。切れた時点でたまっていた 190 時間を引き継ぐ。
+  perform pg_temp.t_expire_naturally(u, now() - interval '10 hours');
   perform pg_temp.t_premium(u, true, now() + interval '30 days');
   select premium_since into v from public.entitlements where user_id = u;
-  if v is distinct from now() then
-    raise exception '[FAIL] 猶予を超えた入り直しで数え直されていない: %', v;
+  if v is distinct from now() - interval '190 hours'
+     or (select premium_ended_at from public.entitlements where user_id = u) is not null then
+    raise exception '[FAIL] 遅れて届いた更新: 時計が「たまっていた190時間ぶん手前」でない: %', v;
   end if;
-  -- 期限なしの加入（審査用）: 行が書き直されても引き継ぐ。
+  --     たまご便: 190 時間 = 2個と46時間（はじめての1個は別）。次は 26 時間後。
+  s := public.fn_premium_egg_state(u);
+  if (s ->> 'due')::integer <> 2 or (s ->> 'pending')::integer <> 3
+     or (s ->> 'next_at')::timestamptz <> now() + interval '26 hours' then
+    raise exception '[FAIL] 遅れて届いた更新のあとのたまご便が想定と違う: %', s;
+  end if;
+
+  -- (B) 期限で切れたあとに失効の通知が来た: 終わった時刻は「前の期限」（通知の時刻ではない）。
+  perform pg_temp.t_expire_naturally(u, now() - interval '30 hours');   -- たまっていたのは 160 時間
+  perform pg_temp.t_premium(u, false, now() - interval '30 hours');
+  if (select premium_ended_at from public.entitlements where user_id = u)
+       is distinct from now() - interval '30 hours'
+     or (select premium_since from public.entitlements where user_id = u)
+       is distinct from now() - interval '190 hours' then
+    raise exception '[FAIL] 失効の通知: 終わった時刻が前の期限でない／premium_since が動いた';
+  end if;
+  --     外れているあいだに別の通知で行が書き直されても、終わった時刻は動かない。
+  update public.entitlements set last_synced_at = now() where user_id = u;
+  perform pg_temp.t_premium(u, false, null);
+  if (select premium_ended_at from public.entitlements where user_id = u)
+       is distinct from now() - interval '30 hours' then
+    raise exception '[FAIL] 外れている行の書き直しで、終わった時刻が動いた';
+  end if;
+  if (public.fn_premium_egg_state(u) ->> 'active')::boolean
+     or (public.fn_premium_egg_state(u) ->> 'pending')::integer <> 0 then
+    raise exception '[FAIL] 外れているのに受け取れる状態になっている';
+  end if;
+  perform pg_temp.t_premium(u, true, now() + interval '30 days');
+  select premium_since into v from public.entitlements where user_id = u;
+  if v is distinct from now() - interval '160 hours' then
+    raise exception '[FAIL] 失効の通知のあとの入り直し: たまっていた160時間ぶんになっていない: %', v;
+  end if;
+
+  -- (C) 期限より前に外された（期限は未来のまま）: 終わった時刻は「外された時刻」。
+  --     期限が未来でも、外れていた時間は数えない。
+  perform pg_temp.t_premium(u, false, now() + interval '20 days');
+  if (select premium_ended_at from public.entitlements where user_id = u) is distinct from now() then
+    raise exception '[FAIL] 期限より前に外したのに、終わった時刻が今になっていない';
+  end if;
+  --     「外されたのは 50 時間前」の形にそろえる（加入 210 時間前 → 外れた時点で 160 時間）。
+  update public.entitlements
+     set premium_since = now() - interval '210 hours',
+         premium_ended_at = now() - interval '50 hours'
+   where user_id = u;
+  perform pg_temp.t_premium(u, true, now() + interval '30 days');
+  select premium_since into v from public.entitlements where user_id = u;
+  if v is distinct from now() - interval '160 hours' then
+    raise exception '[FAIL] 期限が未来のまま外れていた50時間を数えてしまった: %', v;
+  end if;
+
+  -- (D) 受け取ったあとに外れて入り直す: 数えるのは「最後に届けた時刻」から外れた時刻まで。
+  --     最後に届けたのは 16 時間前・期限で切れたのは 6 時間前 → たまっていたのは 10 時間。
+  update public.profiles
+     set premium_egg_last_at = now() - interval '16 hours', premium_first_egg_at = now()
+   where id = u;
+  perform pg_temp.t_expire_naturally(u, now() - interval '6 hours');
+  perform pg_temp.t_premium(u, true, now() + interval '30 days');
+  select premium_since into v from public.entitlements where user_id = u;
+  s := public.fn_premium_egg_state(u);
+  if v is distinct from now() - interval '10 hours'
+     or (s ->> 'pending')::integer <> 0
+     or (s ->> 'next_at')::timestamptz <> now() + interval '62 hours' then
+    raise exception '[FAIL] 受け取ったあとの入り直しが想定と違う: % / %', v, s;
+  end if;
+
+  -- (E) 何か月も離れてから入り直しても同じ（区切りの時間は無い）: たまっていた 10 時間だけ。
+  update public.profiles set premium_egg_last_at = null where id = u;
+  update public.entitlements set premium_since = now() - interval '2010 hours' where user_id = u;
+  perform pg_temp.t_expire_naturally(u, now() - interval '2000 hours');
+  perform pg_temp.t_premium(u, true, now() + interval '30 days');
+  select premium_since into v from public.entitlements where user_id = u;
+  if v is distinct from now() - interval '10 hours' then
+    raise exception '[FAIL] 長く離れたあとの入り直しで、離れていた時間を数えた／たまっていたぶんが消えた: %', v;
+  end if;
+
+  -- (F) 外れる → 入り直す を繰り返しても、時計は進まない（増えない）。
+  for i in 1..3 loop
+    perform pg_temp.t_premium(u, false, now() + interval '30 days');
+    perform pg_temp.t_premium(u, true, now() + interval '30 days');
+  end loop;
+  select premium_since into v from public.entitlements where user_id = u;
+  if v is distinct from now() - interval '10 hours' then
+    raise exception '[FAIL] 外れる→入り直す の繰り返しで時計が動いた: %', v;
+  end if;
+
+  -- (G) 前の加入の記録が無い行（0020 より前に外れていた行）: 入り直しは今から数える。
+  perform pg_temp.t_user(u2);
+  perform pg_temp.t_premium(u2, false, now() - interval '500 hours');
+  if (select premium_since from public.entitlements where user_id = u2) is not null
+     or (select premium_ended_at from public.entitlements where user_id = u2) is not null then
+    raise exception '[FAIL] 加入していない行を新しく作ったのに値が入った';
+  end if;
+  perform pg_temp.t_premium(u2, true, now() + interval '30 days');
+  if (select premium_since from public.entitlements where user_id = u2) is distinct from now() then
+    raise exception '[FAIL] 前の加入の記録が無い行の入り直しが、今から数えていない';
+  end if;
+  perform pg_temp.t_user(u);
+
+  -- (H) 期限なしの加入（審査用）: 行が書き直されても引き継ぐ。
   update public.entitlements set premium_since = v_old, expires_at = null where user_id = u;
   update public.entitlements set last_synced_at = now() where user_id = u;
   if (select premium_since from public.entitlements where user_id = u) is distinct from v_old then
     raise exception '[FAIL] 期限なしの加入で premium_since が変わった';
   end if;
 
-  -- 購入を別の ID へ移された（TRANSFER）: Webhook は移した元を外すときに premium_since も消す。
-  --   外れた行に書いた null は、そのまま残る（トリガーは加入中でない行を触らない）。
+  -- (I) 購入を別の ID へ移された（TRANSFER）: Webhook は移した元を外すときに premium_since も消す。
+  --     外れた行に書いた null は、そのまま残る（トリガーは加入中でない行の premium_since を触らない）。
   update public.entitlements
      set is_premium = false, expires_at = now(), premium_since = null, last_synced_at = now()
    where user_id = u;
   if (select premium_since from public.entitlements where user_id = u) is not null then
     raise exception '[FAIL] 移した元を外したのに premium_since が残った';
   end if;
-  --   すぐ（猶予の中で）移し戻されても、続きにはしない＝今の時刻から数え直す。
-  --   （続きにすると、2つのアカウントのあいだで購入を行き来させるだけで、
-  --     1つの加入から両方にたまご便がたまり続ける）
+  --     移し戻されても、続きにはしない＝今の時刻から数え直す（たまっていたぶんは引き継がない）。
   update public.profiles set premium_egg_last_at = v_old where id = u;
   perform pg_temp.t_premium(u, true, now() + interval '30 days');
   if (select premium_since from public.entitlements where user_id = u) is distinct from now() then
     raise exception '[FAIL] 移し戻しで premium_since が数え直されていない';
   end if;
-  --   たまご便は、戻ってきた時刻から数える（離れていたあいだのぶんは無い。はじめての1個は別）。
-  --   （due = 時計でたまったぶん。pending はそれに「はじめての1個」を足した数）
+  --     たまご便は、戻ってきた時刻から数える（離れていたあいだのぶんは無い）。
   if (public.fn_premium_egg_state(u) ->> 'due')::integer <> 0 then
     raise exception '[FAIL] 移し戻しの直後に、離れていたあいだのたまご便がたまっている: %',
       public.fn_premium_egg_state(u);
   end if;
-  raise notice '=== 10. premium_since（加入で開始 / 更新・猶予の中は引き継ぐ / 猶予を超えたら数え直す）PASS ===';
+  raise notice '=== 10. premium_since（加入で開始 / 更新は引き継ぐ / 外れていた時間は数えない / 入り直しは続きから / 移した元は引き継がない）PASS ===';
+end $$;
+
+-- 10b. 設定値の打ち間違いで止まらない（fn_cfg_field_int）
+do $$
+declare
+  u uuid := '00000000-0000-0000-0000-00000000c083';
+  v_stamp   jsonb := public.cfg('egg_stamp');
+  v_premium jsonb := public.cfg('premium_egg');
+  v_welcome jsonb := public.cfg('egg_welcome_fill');
+  r jsonb;
+begin
+  if public.fn_cfg_field_int('{"a":7}'::jsonb, 'a', 3) <> 7
+     or public.fn_cfg_field_int('{"a":7.6}'::jsonb, 'a', 3) <> 8
+     or public.fn_cfg_field_int('{"a":"7"}'::jsonb, 'a', 3) <> 3
+     or public.fn_cfg_field_int('{"a":null}'::jsonb, 'a', 3) <> 3
+     or public.fn_cfg_field_int('{"b":7}'::jsonb, 'a', 3) <> 3
+     or public.fn_cfg_field_int('"oops"'::jsonb, 'a', 3) <> 3
+     or public.fn_cfg_field_int('[1,2]'::jsonb, 'a', 3) <> 3
+     or public.fn_cfg_field_int(null, 'a', 3) <> 3
+     or public.fn_cfg_field_int('{"a":99999999999999}'::jsonb, 'a', 3) <> 3 then
+    raise exception '[FAIL] fn_cfg_field_int が想定と違う';
+  end if;
+
+  -- 数値を文字列で入れてしまっても、既定値で動く（例外で止まらない）。
+  update public.app_config set value = '{"required":"3","bands":["great","good"]}'::jsonb where key = 'egg_stamp';
+  update public.app_config set value = '"oops"'::jsonb where key = 'premium_egg';
+  update public.app_config set value = '{"target":"3"}'::jsonb where key = 'egg_welcome_fill';
+  perform pg_temp.t_user(u);
+  r := public.fn_egg_stamp_progress(u, 'great');
+  if (r ->> 'required')::integer <> 3 or (r ->> 'count')::integer <> 1 then
+    raise exception '[FAIL] スタンプの設定が壊れているとき、既定値で動いていない: %', r;
+  end if;
+  perform pg_temp.t_premium(u, true, now() + interval '30 days');
+  r := public.fn_premium_egg_state(u);
+  if (r ->> 'interval_hours')::integer <> 72 or (r ->> 'max_pending')::integer <> 5
+     or (r ->> 'first_egg_points')::integer <> 300 or (r ->> 'pending')::integer <> 1 then
+    raise exception '[FAIL] たまご便の設定が壊れているとき、既定値で動いていない: %', r;
+  end if;
+  perform pg_temp.t_egg(u, 'hatched', null, false);
+  if public.fn_grant_welcome_eggs(u) <> 3 then
+    raise exception '[FAIL] 最初の3個の設定が壊れているとき、既定値（3個）で動いていない';
+  end if;
+
+  update public.app_config set value = v_stamp   where key = 'egg_stamp';
+  update public.app_config set value = v_premium where key = 'premium_egg';
+  update public.app_config set value = v_welcome where key = 'egg_welcome_fill';
+  raise notice '=== 10b. 設定値の打ち間違い（数値でない値は既定値で動く）PASS ===';
 end $$;
 
 -- ----------------------------------------------------------------------------
@@ -1273,6 +1452,7 @@ begin
     'public.fn_is_premium_active(uuid)', 'public.fn_roll_egg_rarity(text)',
     'public.fn_grant_welcome_eggs(uuid)', 'public.fn_egg_stamp_progress(uuid, text)',
     'public.fn_premium_egg_state(uuid)', 'public.fn_entitlements_track_premium_since()',
+    'public.fn_cfg_field_int(jsonb, text, integer)',
     'public.fn_apply_growth(uuid, integer, date, text)', 'public.fn_finalize_day(date)',
     'public.fn_place_new_egg(uuid, public.egg_rarity, text, integer)'] loop
     if has_function_privilege('authenticated', v_fn, 'EXECUTE')
@@ -1438,6 +1618,130 @@ begin
   if position('egg_stamp' in (select prosrc from pg_proc
                                where oid = 'public.fn_egg_stamp_progress(uuid, text)'::regprocedure)) = 0 then
     raise exception '[FAIL] fn_egg_stamp_progress が元の定義に戻っていない';
+  end if;
+end $$;
+
+-- ----------------------------------------------------------------------------
+-- 14. 卵を置けない・置く途中で失敗したとき（「最初の3個」の持ち越し / たまご便の例外の扱い）
+-- ----------------------------------------------------------------------------
+-- 卵を置く関数を、テスト用のもの（置ける数を絞れる・一意制約の失敗を起こせる）に差し替える。
+-- 13 と同じく、最後の rollback で元の定義に戻る。
+begin;
+
+create or replace function public.fn_place_new_egg(
+  p_uid    uuid,
+  p_rarity public.egg_rarity,
+  p_source text,
+  p_growth integer default 0)
+returns uuid
+language plpgsql
+as $$
+declare
+  v_mode text := coalesce(current_setting('moffy_test.place_mode', true), '');
+  v_left integer;
+  v_id   uuid;
+begin
+  if v_mode = 'unique' then
+    raise exception 'simulated slot conflict' using errcode = '23505', constraint = 'uq_eggs_slot';
+  end if;
+  if v_mode = 'limited' then
+    v_left := current_setting('moffy_test.place_left')::integer;
+    if v_left <= 0 then
+      return null;   -- 置き場所が無い
+    end if;
+    perform set_config('moffy_test.place_left', (v_left - 1)::text, false);
+  end if;
+  insert into public.eggs(user_id, rarity, growth_points, location, acquired_source)
+  values (p_uid, p_rarity, greatest(coalesce(p_growth, 0), 0), 'storage', p_source)
+  returning id into v_id;
+  return v_id;
+end $$;
+
+do $$
+declare
+  u1 uuid := '00000000-0000-0000-0000-00000000c111';
+  u2 uuid := '00000000-0000-0000-0000-00000000c112';
+  u3 uuid := '00000000-0000-0000-0000-00000000c113';
+  n  integer;
+  r  jsonb;
+  v_raised boolean := false;
+begin
+  -- (1) 最初の3個: 1個置いたところで置けなくなった → 「配った」ことにしない。
+  perform pg_temp.t_user(u1);
+  perform pg_temp.t_egg(u1, 'hatched', null, false);
+  perform set_config('moffy_test.place_mode', 'limited', false);
+  perform set_config('moffy_test.place_left', '1', false);
+  n := public.fn_grant_welcome_eggs(u1);
+  if n <> 1
+     or (select welcome_eggs_granted_at from public.profiles where id = u1) is not null
+     or (select count(*) from public.egg_grants where user_id = u1 and source = 'welcome') <> 1 then
+    raise exception '[FAIL] 置けなかったぶんがあるのに「配った」印が付いた／記録が1個ぶんでない: %', n;
+  end if;
+  --     置けるようになった: 続きの2個だけ（通算3個）。印が付く。
+  perform set_config('moffy_test.place_mode', '', false);
+  n := public.fn_grant_welcome_eggs(u1);
+  if n <> 2
+     or (select welcome_eggs_granted_at from public.profiles where id = u1) is null
+     or pg_temp.t_unhatched(u1) <> 3
+     or (select array_agg(grant_key order by grant_key) from public.egg_grants
+          where user_id = u1 and source = 'welcome')
+        is distinct from array[u1::text || ':welcome:1', u1::text || ':welcome:2', u1::text || ':welcome:3'] then
+    raise exception '[FAIL] 持ち越した「最初の3個」の続きが届いていない: % / 未孵化 %', n, pg_temp.t_unhatched(u1);
+  end if;
+  if public.fn_grant_welcome_eggs(u1) <> 0 then
+    raise exception '[FAIL] 配り終えたあとにもう一度配った';
+  end if;
+
+  -- (2) 持ち越しているあいだに卵が減っても、通算で3個を超えない。
+  perform pg_temp.t_user(u3);
+  perform pg_temp.t_egg(u3, 'hatched', null, false);
+  perform set_config('moffy_test.place_mode', 'limited', false);
+  perform set_config('moffy_test.place_left', '1', false);
+  n := public.fn_grant_welcome_eggs(u3);
+  update public.eggs set location = 'hatched' where user_id = u3 and location = 'storage';
+  perform set_config('moffy_test.place_mode', '', false);
+  n := n + public.fn_grant_welcome_eggs(u3);
+  if n <> 3
+     or (select count(*) from public.egg_grants where user_id = u3 and source = 'welcome') <> 3
+     or (select welcome_eggs_granted_at from public.profiles where id = u3) is null then
+    raise exception '[FAIL] 持ち越しのあいだに卵が減ったとき、通算3個になっていない: %', n;
+  end if;
+
+  -- (3) たまご便: 卵を置く途中の一意制約の失敗は「届け済み」と読まない。受け取りごと失敗し、
+  --     印も時計も進まない（やり直せば届く）。
+  perform pg_temp.t_user(u2);
+  perform pg_temp.t_premium(u2, true, now() + interval '30 days', now() - interval '80 hours');
+  perform set_config('moffy_test.place_mode', 'unique', false);
+  begin
+    r := public.fn_claim_premium_eggs();
+  exception when unique_violation then
+    v_raised := true;
+  end;
+  if not v_raised then
+    raise exception '[FAIL] 卵を置く途中の失敗が「届け済み」として握りつぶされた: %', r;
+  end if;
+  if (select premium_first_egg_at from public.profiles where id = u2) is not null
+     or (select premium_egg_last_at from public.profiles where id = u2) is not null
+     or exists (select 1 from public.egg_grants where user_id = u2)
+     or exists (select 1 from public.eggs where user_id = u2) then
+    raise exception '[FAIL] 受け取りが失敗したのに、印・時計・記録が残っている';
+  end if;
+  perform set_config('moffy_test.place_mode', '', false);
+  r := public.fn_claim_premium_eggs();
+  if (r ->> 'granted')::integer <> 2 or (r ->> 'first_egg')::boolean is not true then
+    raise exception '[FAIL] やり直しで届いていない: %', r;
+  end if;
+  raise notice '=== 14. 置けない・置く途中の失敗（最初の3個は持ち越して続きから / たまご便は握らない）PASS ===';
+end $$;
+
+rollback;
+
+-- 元の定義に戻っていること。
+do $$
+begin
+  if position('generate_series' in (select prosrc from pg_proc
+       where oid = 'public.fn_place_new_egg(uuid, public.egg_rarity, text, integer)'::regprocedure)) = 0 then
+    raise exception '[FAIL] fn_place_new_egg が元の定義に戻っていない';
   end if;
 end $$;
 
