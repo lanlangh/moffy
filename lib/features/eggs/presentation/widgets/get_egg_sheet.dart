@@ -102,7 +102,7 @@ class _GetEggSheetState extends ConsumerState<GetEggSheet> {
     final result =
         await ref.read(eggSupplyControllerProvider.notifier).buyPremiumEgg();
     if (result.granted) {
-      return (message: 'プレミアムたまごが1個届きました', isSuccess: true);
+      return (message: gemEggPurchaseSuccessMessage(result), isSuccess: true);
     }
     return (message: result.reason.failureMessage, isSuccess: false);
   }

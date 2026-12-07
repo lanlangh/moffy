@@ -33,10 +33,14 @@ abstract interface class EggSupplyRepository {
   Future<PremiumEggClaim> claimPremiumEggs();
 
   /// ジェムをプレミアムたまご1個に交換する。
-  Future<GemEggPurchase> buyPremiumEgg();
+  ///
+  /// [requestId] は「交換する」1回ぶんの番号（`newRequestId()`）。返事が届かなかった交換を
+  /// やり直すときは同じ番号を渡す。サーバーは同じ番号を1回ぶんとして扱い、もう一度は引かない
+  /// （そのときの返事は [GemEggPurchase.replayed] が true）。
+  Future<GemEggPurchase> buyPremiumEgg({required String requestId});
 }
 
-/// Supabase 本実装。4つとも引数なしの RPC で、返事は jsonb。
+/// Supabase 本実装。返事は jsonb。引数があるのはジェム交換（1回ぶんの番号）だけ。
 class SupabaseEggSupplyRepository implements EggSupplyRepository {
   SupabaseEggSupplyRepository(this._ref, this._client);
 
@@ -44,12 +48,15 @@ class SupabaseEggSupplyRepository implements EggSupplyRepository {
   final SupabaseClient _client;
 
   /// RPC を1つ呼び、返事を Map にして返す。
-  Future<Map<String, Object?>> _call(String fn) async {
+  Future<Map<String, Object?>> _call(
+    String fn, {
+    Map<String, Object?>? params,
+  }) async {
     if (!_ref.read(isOnlineProvider)) {
       throw const NetworkFailure('接続してからもう一度お試しください');
     }
     try {
-      final res = await _client.rpc(fn);
+      final res = await _client.rpc(fn, params: params);
       if (res is! Map) {
         throw const ServerFailure('サーバーの返事を読み取れませんでした');
       }
@@ -73,8 +80,13 @@ class SupabaseEggSupplyRepository implements EggSupplyRepository {
       PremiumEggClaim.fromJson(await _call('fn_claim_premium_eggs'));
 
   @override
-  Future<GemEggPurchase> buyPremiumEgg() async =>
-      GemEggPurchase.fromJson(await _call('fn_buy_premium_egg'));
+  Future<GemEggPurchase> buyPremiumEgg({required String requestId}) async =>
+      GemEggPurchase.fromJson(
+        await _call(
+          'fn_buy_premium_egg',
+          params: {'p_request_id': requestId},
+        ),
+      );
 }
 
 /// モック実装（FORCE_MOCK・Web プレビュー・テスト）。
@@ -98,6 +110,9 @@ class MockEggSupplyRepository implements EggSupplyRepository {
   int _premiumPending = 1;
   int _gems = EggSupply.gemEggCost + 40;
   int _serial = 0;
+
+  /// 済んだジェム交換（番号 → 届いた卵の id）。本番と同じく、同じ番号は1回ぶん。
+  final Map<String, String> _gemPurchases = {};
 
   /// 次の1個がたまる時刻（見本: 約2日後）。
   final DateTime _nextAt = DateTime.now().add(const Duration(hours: 40));
@@ -207,8 +222,19 @@ class MockEggSupplyRepository implements EggSupplyRepository {
   }
 
   @override
-  Future<GemEggPurchase> buyPremiumEgg() async {
+  Future<GemEggPurchase> buyPremiumEgg({required String requestId}) async {
     _requireOnline();
+    final done = _gemPurchases[requestId];
+    if (done != null) {
+      return GemEggPurchase(
+        granted: true,
+        reason: EggClaimReason.granted,
+        eggId: done,
+        gemBalance: _gems,
+        cost: EggSupply.gemEggCost,
+        replayed: true,
+      );
+    }
     if (_gems < EggSupply.gemEggCost) {
       return GemEggPurchase(
         granted: false,
@@ -229,6 +255,7 @@ class MockEggSupplyRepository implements EggSupplyRepository {
       );
     }
     _gems -= EggSupply.gemEggCost;
+    _gemPurchases[requestId] = egg.id;
     return GemEggPurchase(
       granted: true,
       reason: EggClaimReason.granted,

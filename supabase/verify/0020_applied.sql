@@ -208,11 +208,17 @@ begin
     v_fail := v_fail + 1;
   end if;
 
+  -- ジェム交換は「番号つき」の形だけ（番号なしで呼べる入口を残さない）。
+  if to_regprocedure('public.fn_buy_premium_egg()') is not null then
+    raise warning '[FAIL] 引数なしの fn_buy_premium_egg が残っている';
+    v_fail := v_fail + 1;
+  end if;
+
   -- アプリが呼ぶ入口（既存 3 本 + 新設 4 本）: authenticated=可 / anon=不可 / security definer。
   foreach v_fn in array array[
     'public.fn_claim_warmup(integer)', 'public.fn_hatch_egg(uuid)', 'public.fn_ensure_first_egg()',
     'public.fn_egg_supply_status()', 'public.fn_claim_stamp_egg()',
-    'public.fn_claim_premium_eggs()', 'public.fn_buy_premium_egg()'] loop
+    'public.fn_claim_premium_eggs()', 'public.fn_buy_premium_egg(uuid)'] loop
     if to_regprocedure(v_fn) is null then
       raise warning '[FAIL] % が無い', v_fn;
       v_fail := v_fail + 1;

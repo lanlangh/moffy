@@ -289,7 +289,7 @@ class PremiumEggClaim {
   }
 }
 
-/// `fn_buy_premium_egg()` の返事。
+/// `fn_buy_premium_egg(p_request_id)` の返事。
 class GemEggPurchase {
   const GemEggPurchase({
     required this.granted,
@@ -297,6 +297,7 @@ class GemEggPurchase {
     required this.eggId,
     required this.gemBalance,
     required this.cost,
+    this.replayed = false,
   });
 
   final bool granted;
@@ -307,14 +308,26 @@ class GemEggPurchase {
   final int gemBalance;
   final int cost;
 
+  /// 同じ番号の交換が前に済んでいた（今回は何も引いていない）。
+  /// 返事が届かなかった交換をやり直したときに true になる。
+  final bool replayed;
+
   factory GemEggPurchase.fromJson(Map<String, Object?> j) => GemEggPurchase(
         granted: j['granted'] == true,
         reason: EggClaimReason.fromWire(j['reason']),
         eggId: j['egg_id'] as String?,
         gemBalance: _asInt(j['gem_balance']),
         cost: _asInt(j['cost'], EggSupply.gemEggCost),
+        replayed: j['replayed'] == true,
       );
 }
+
+/// ジェム交換のあとに出すひとこと。
+///
+/// やり直しで「前の交換が済んでいた」と分かったときは、もう一度引かれていないことを伝える。
+String gemEggPurchaseSuccessMessage(GemEggPurchase result) => result.replayed
+    ? 'さきほどの交換は完了していました（ジェムは1回ぶんだけ使っています）'
+    : 'プレミアムたまごが1個届きました';
 
 /// スタンプの行に出すひとこと（「あと1日で たまご1個」）。
 String stampProgressLabel(StampStatus stamps) {

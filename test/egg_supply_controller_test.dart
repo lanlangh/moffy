@@ -24,6 +24,8 @@ import 'package:moffy/features/eggs/presentation/eggs_controller.dart';
 ///   * 受け取りの返事が届かなかったときは、読み直してから失敗を伝える。
 ///   * 読み直しにも失敗したら、いまの表示を残す（エラー画面にしない）。
 ///   * 遅れて届いた古い返事で、新しい状態を上書きしない。
+///   * ジェム交換は「1回ぶんの番号」をつけて頼む。返事が届かなかった交換をやり直すときは
+///     同じ番号を送る（サーバーが同じ1回として扱い、二重に引かない）。
 void main() {
   /// テストから切り替える「課金の状態」（[isPremiumProvider] の代わり）。
   final premiumFlag = StateProvider<bool>((ref) => false);
@@ -189,6 +191,59 @@ void main() {
     });
   });
 
+  group('ジェム交換の番号', () {
+    final uuid = RegExp(
+      r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+    );
+
+    test('返事が届かなかった交換をやり直すときは、同じ番号を送る', () async {
+      final supply = _FakeSupply(supplyStatus(gems: 300));
+      final container = containerWith(supply);
+      addTearDown(container.dispose);
+      await container.read(eggSupplyControllerProvider.future);
+      final notifier = container.read(eggSupplyControllerProvider.notifier);
+
+      // 1回目: 返事が届かなかった（サーバーでは済んでいるかもしれない）。
+      supply.failure = const NetworkFailure('接続してからもう一度お試しください');
+      await expectLater(
+        notifier.buyPremiumEgg(),
+        throwsA(isA<NetworkFailure>()),
+      );
+      // 2回目（やり直し）: 同じ番号で頼む。
+      supply.failure = null;
+      await notifier.buyPremiumEgg();
+
+      expect(supply.gemRequestIds, hasLength(2));
+      expect(supply.gemRequestIds[0], matches(uuid));
+      expect(supply.gemRequestIds[1], supply.gemRequestIds[0]);
+
+      // 返事が届いたあとの、次の交換は新しい番号。
+      await notifier.buyPremiumEgg();
+      expect(supply.gemRequestIds[2], isNot(supply.gemRequestIds[1]));
+    });
+
+    test('交換できなかった返事（ジェム不足など）が届いたあとも、次は新しい番号', () async {
+      final supply = _FakeSupply(supplyStatus(gems: 40))
+        ..gemResult = const GemEggPurchase(
+          granted: false,
+          reason: EggClaimReason.insufficientGems,
+          eggId: null,
+          gemBalance: 40,
+          cost: EggSupply.gemEggCost,
+        );
+      final container = containerWith(supply);
+      addTearDown(container.dispose);
+      await container.read(eggSupplyControllerProvider.future);
+      final notifier = container.read(eggSupplyControllerProvider.notifier);
+
+      await notifier.buyPremiumEgg();
+      await notifier.buyPremiumEgg();
+
+      expect(supply.gemRequestIds, hasLength(2));
+      expect(supply.gemRequestIds[1], isNot(supply.gemRequestIds[0]));
+    });
+  });
+
   group('読み直しが重なったとき', () {
     test('遅れて届いた古い返事で、新しい状態を上書きしない', () async {
       final supply = _FakeSupply(supplyStatus(stamps: 1));
@@ -264,6 +319,12 @@ class _FakeSupply implements EggSupplyRepository {
 
   int loadCalls = 0;
 
+  /// ジェム交換で受け取った番号（呼ばれた順）。
+  final List<String> gemRequestIds = [];
+
+  /// 入っていれば、ジェム交換はこの返事を返す（交換できなかった返事を模す）。
+  GemEggPurchase? gemResult;
+
   @override
   Future<EggSupplyStatus> loadStatus() async {
     loadCalls++;
@@ -307,8 +368,11 @@ class _FakeSupply implements EggSupplyRepository {
   }
 
   @override
-  Future<GemEggPurchase> buyPremiumEgg() async {
+  Future<GemEggPurchase> buyPremiumEgg({required String requestId}) async {
+    gemRequestIds.add(requestId);
     _failIfSet();
+    final fixed = gemResult;
+    if (fixed != null) return fixed;
     return GemEggPurchase(
       granted: true,
       reason: EggClaimReason.granted,

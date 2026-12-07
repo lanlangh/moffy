@@ -7,6 +7,7 @@ import '../../../core/observability/analytics_events.dart';
 import '../../../core/observability/observability_providers.dart';
 import '../../../core/sync/day_finalized_tick.dart';
 import '../../../core/sync/egg_arrival_notice.dart';
+import '../../../core/sync/request_id.dart';
 import '../data/egg_supply_repository.dart';
 import '../domain/egg_supply_models.dart';
 import 'eggs_controller.dart';
@@ -53,6 +54,12 @@ class EggSupplyController extends AsyncNotifier<EggSupplyStatus> {
 
   /// 購入の直後の、もう一度の読み直し。
   Timer? _premiumRecheck;
+
+  /// 返事をまだ受け取っていないジェム交換の番号。
+  ///
+  /// 返事が届かなかった交換は、サーバーでは済んでいるかもしれない。やり直すときに同じ番号を
+  /// 送れば、サーバーは同じ1回として扱う（二重に引かない）。返事が届いたら空にする。
+  String? _pendingGemRequestId;
 
   @override
   Future<EggSupplyStatus> build() {
@@ -192,9 +199,14 @@ class EggSupplyController extends AsyncNotifier<EggSupplyStatus> {
 
   /// ジェムをプレミアムたまご1個に交換する。
   Future<GemEggPurchase> buyPremiumEgg() async {
+    final requestId = _pendingGemRequestId ??= newRequestId();
     final result = await _request(
-      () => ref.read(eggSupplyRepositoryProvider).buyPremiumEgg(),
+      () => ref
+          .read(eggSupplyRepositoryProvider)
+          .buyPremiumEgg(requestId: requestId),
     );
+    // 返事が届いた（交換できた／できなかった）。次の交換は新しい番号で頼む。
+    _pendingGemRequestId = null;
     if (result.granted) {
       final analytics = ref.read(analyticsProvider);
       analytics.capture(AnalyticsEvents.gemEggExchanged);

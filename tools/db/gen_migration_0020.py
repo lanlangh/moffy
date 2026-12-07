@@ -553,7 +553,7 @@ HEADER = r"""-- ================================================================
 --        drop function if exists public.fn_egg_supply_status();
 --        drop function if exists public.fn_claim_stamp_egg();
 --        drop function if exists public.fn_claim_premium_eggs();
---        drop function if exists public.fn_buy_premium_egg();
+--        drop function if exists public.fn_buy_premium_egg(uuid);
 --        drop function if exists public.fn_premium_egg_state(uuid);
 --        drop function if exists public.fn_egg_stamp_progress(uuid, text);
 --        drop function if exists public.fn_grant_welcome_eggs(uuid);
@@ -903,6 +903,10 @@ revoke all on function public.fn_grant_welcome_eggs(uuid)
 --   null なら増やさない（たまっているスタンプの卵を置き直すだけ）。
 -- スタンプは required で頭打ち（置き場所が無いあいだは 3/3 で止まる）。
 -- 卵を置けたときだけ required を引く（置けなければ消費しない）。
+-- 順番: ①たまっているぶんを先に置く → ②その日のスタンプを足す → ③足してたまったら置く。
+--   3/3 で止まっていた人が場所を空けたあとの確定で、その日のスタンプを取りこぼさない
+--   （先に足そうとすると 3/3 のままで足せず、卵を置いて 0 に戻るだけになる）。
+--   1回の呼び出しで置く卵は1個まで。
 -- 戻り値: {count, required, added, egg_granted, egg_id}
 create or replace function public.fn_egg_stamp_progress(p_uid uuid, p_band text)
 returns jsonb
@@ -933,6 +937,18 @@ begin
       'egg_granted', false, 'egg_id', null);
   end if;
 
+  -- ① たまっているぶんを先に置く（置けなければ消費しない）。
+  if v_stamps >= v_required then
+    v_egg := public.fn_place_new_egg(
+      p_uid, public.fn_roll_egg_rarity('standard'), 'stamp', 0);
+    if v_egg is not null then
+      v_stamps := v_stamps - v_required;
+      insert into public.egg_grants(user_id, source, grant_key, egg_id)
+      values (p_uid, 'stamp', p_uid::text || ':stamp:' || v_egg::text, v_egg);
+    end if;
+  end if;
+
+  -- ② その日のスタンプを足す（required で頭打ち。①で置けずに 3/3 のままなら増えない）。
   if p_band is not null
      and v_stamps < v_required
      and exists (select 1 from jsonb_array_elements_text(v_bands) b where b = p_band) then
@@ -940,7 +956,8 @@ begin
     v_added := true;
   end if;
 
-  if v_stamps >= v_required then
+  -- ③ 足してたまったら置く（①で卵を置いた呼び出しでは置かない＝1回の呼び出しで1個まで）。
+  if v_added and v_egg is null and v_stamps >= v_required then
     v_egg := public.fn_place_new_egg(
       p_uid, public.fn_roll_egg_rarity('standard'), 'stamp', 0);
     if v_egg is not null then
@@ -1314,8 +1331,19 @@ grant execute on function public.fn_claim_premium_eggs() to authenticated;
 -- ----------------------------------------------------------------------------
 -- gem_egg_cost（120）ジェムで、プレミアムの抽選の卵を1個。加入していなくても使える。
 -- 卵を置けたときだけジェムを引く（同じ処理の中。プロフィール行をロックして二重に引かない）。
+-- p_request_id: アプリが「交換する」1回ごとに作る番号。同じ番号をもう一度受け取ったら、
+--   前の結果を返して、もう一度は引かない（返事が届かずにやり直したとき・二重に押したときの
+--   守り。設計書 §3-2「同時に2回呼ばれても1回ぶんしか出ない。ジェム交換も同じ」）。
+--   受け取り単位の一意キー（egg_grants.grant_key）は「本人 + この番号」。
+--   番号なし（null）は受け付けない。交換できなかった番号（不足・満杯）は記録しないので、
+--   同じ番号であとからやり直せる。
 -- 失敗は例外ではなく reason で返す（insufficient_gems / storage_full / unavailable）。
-create or replace function public.fn_buy_premium_egg()
+-- 戻り値: {granted, reason, egg_id, gem_balance, cost, replayed}
+--   replayed = true は「この番号の交換は前に済んでいる」（今回は何も引いていない）。
+-- 引数なしの形（このPRの途中まであった形）は残さない。残すと、番号なしで呼べる入口が
+-- 2つめとして残る。
+drop function if exists public.fn_buy_premium_egg();
+create or replace function public.fn_buy_premium_egg(p_request_id uuid)
 returns jsonb
 language plpgsql
 security definer
@@ -1326,10 +1354,16 @@ declare
   v_cost integer;
   v_bal  integer;
   v_egg  uuid;
+  v_key  text;
+  v_prev public.egg_grants;
 begin
   if v_uid is null then
     raise exception 'unauthorized' using errcode = '28000';
   end if;
+  if p_request_id is null then
+    raise exception 'request_id_required' using errcode = '22023';
+  end if;
+  v_key := v_uid::text || ':gem:' || p_request_id::text;
 
   v_cost := public.cfg_int('gem_egg_cost', 120);
 
@@ -1340,16 +1374,27 @@ begin
     raise exception 'profile_not_found' using errcode = 'P0002';
   end if;
 
+  -- 同じ番号の交換が済んでいれば、前の結果を返す（引かない・卵を作らない）。
+  -- プロフィール行のロックのあとで見るので、同時に届いた2回目もここで止まる。
+  select * into v_prev from public.egg_grants where grant_key = v_key;
+  if found then
+    return jsonb_build_object(
+      'granted', true, 'reason', 'granted', 'egg_id', v_prev.egg_id,
+      'gem_balance', v_bal,
+      'cost', coalesce((v_prev.meta ->> 'cost')::integer, v_cost),
+      'replayed', true);
+  end if;
+
   -- 値が 0 以下の設定では交換させない（ただで配る事故を防ぐ）。
   if v_cost is null or v_cost < 1 then
     return jsonb_build_object(
       'granted', false, 'reason', 'unavailable', 'egg_id', null,
-      'gem_balance', v_bal, 'cost', v_cost);
+      'gem_balance', v_bal, 'cost', v_cost, 'replayed', false);
   end if;
   if v_bal < v_cost then
     return jsonb_build_object(
       'granted', false, 'reason', 'insufficient_gems', 'egg_id', null,
-      'gem_balance', v_bal, 'cost', v_cost);
+      'gem_balance', v_bal, 'cost', v_cost, 'replayed', false);
   end if;
 
   v_egg := public.fn_place_new_egg(
@@ -1357,7 +1402,7 @@ begin
   if v_egg is null then
     return jsonb_build_object(
       'granted', false, 'reason', 'storage_full', 'egg_id', null,
-      'gem_balance', v_bal, 'cost', v_cost);
+      'gem_balance', v_bal, 'cost', v_cost, 'replayed', false);
   end if;
 
   update public.profiles
@@ -1366,18 +1411,17 @@ begin
   returning gem_balance into v_bal;
 
   insert into public.egg_grants(user_id, source, grant_key, egg_id, meta)
-  values (v_uid, 'gem', v_uid::text || ':gem:' || v_egg::text, v_egg,
-          jsonb_build_object('cost', v_cost));
+  values (v_uid, 'gem', v_key, v_egg, jsonb_build_object('cost', v_cost));
 
   return jsonb_build_object(
     'granted', true, 'reason', 'granted', 'egg_id', v_egg,
-    'gem_balance', v_bal, 'cost', v_cost);
+    'gem_balance', v_bal, 'cost', v_cost, 'replayed', false);
 end;
 $$;
 
-revoke all on function public.fn_buy_premium_egg()
+revoke all on function public.fn_buy_premium_egg(uuid)
   from public, anon, authenticated;
-grant execute on function public.fn_buy_premium_egg() to authenticated;
+grant execute on function public.fn_buy_premium_egg(uuid) to authenticated;
 """
 
 

@@ -153,6 +153,34 @@ void main() {
       expect(r.reason, EggClaimReason.notPremium);
     });
 
+    test('fn_buy_premium_egg: 同じ番号の交換が前に済んでいた（replayed）', () {
+      final replayed = GemEggPurchase.fromJson(<String, Object?>{
+        'granted': true,
+        'reason': 'granted',
+        'egg_id': 'egg-9',
+        'gem_balance': 40,
+        'cost': 120,
+        'replayed': true,
+      });
+      expect(replayed.granted, isTrue);
+      expect(replayed.replayed, isTrue);
+      expect(
+        gemEggPurchaseSuccessMessage(replayed),
+        'さきほどの交換は完了していました（ジェムは1回ぶんだけ使っています）',
+      );
+
+      // キーが無い返事（古い形）は、ふつうの交換として読む。
+      final fresh = GemEggPurchase.fromJson(<String, Object?>{
+        'granted': true,
+        'reason': 'granted',
+        'egg_id': 'egg-10',
+        'gem_balance': 40,
+        'cost': 120,
+      });
+      expect(fresh.replayed, isFalse);
+      expect(gemEggPurchaseSuccessMessage(fresh), 'プレミアムたまごが1個届きました');
+    });
+
     test('fn_buy_premium_egg: ジェムが足りない / 交換できた', () {
       final short = GemEggPurchase.fromJson(<String, Object?>{
         'granted': false,

@@ -284,6 +284,8 @@ declare
   u_unm  uuid := '00000000-0000-0000-0000-00000000c014';
   u_full uuid := '00000000-0000-0000-0000-00000000c015';
   u_days uuid := '00000000-0000-0000-0000-00000000c016';
+  u_free uuid := '00000000-0000-0000-0000-00000000c017';
+  u_free2 uuid := '00000000-0000-0000-0000-00000000c018';
   e1 uuid; v_new uuid;
   r jsonb;
   e public.eggs;
@@ -389,6 +391,38 @@ begin
   if (r ->> 'granted')::boolean or r ->> 'reason' <> 'not_enough_stamps' then
     raise exception '[FAIL] スタンプが足りないときは not_enough_stamps のはず: %', r;
   end if;
+
+  -- 3/3 で止まっていた人が場所を空けたあとに ◎ の日が確定する:
+  -- たまっていた卵が届き、**その日のスタンプも数える**（0 ではなく 1 になる）。
+  perform pg_temp.t_user(u_free);
+  update public.profiles set egg_stamps = 3 where id = u_free;
+  r := public.fn_egg_stamp_progress(u_free, 'great');
+  if (r ->> 'egg_granted')::boolean is not true or (r ->> 'added')::boolean is not true
+     or (r ->> 'count')::integer <> 1
+     or (select egg_stamps from public.profiles where id = u_free) <> 1
+     or (select count(*) from public.eggs where user_id = u_free and acquired_source = 'stamp') <> 1 then
+    raise exception '[FAIL] 空けたあとの確定で、その日のスタンプを取りこぼした: %', r;
+  end if;
+  -- △ の日なら、卵だけ届いて 0 に戻る（スタンプは増えない）。
+  perform pg_temp.t_user(u_free2);
+  update public.profiles set egg_stamps = 3 where id = u_free2;
+  r := public.fn_egg_stamp_progress(u_free2, 'poor');
+  if (r ->> 'egg_granted')::boolean is not true or (r ->> 'added')::boolean
+     or (r ->> 'count')::integer <> 0 then
+    raise exception '[FAIL] △ の日: 卵だけ届いて 0 に戻るはず: %', r;
+  end if;
+  -- 1回の呼び出しで置く卵は1個まで（required を 1 にしても、2個は出ない）。
+  update public.app_config set value = '{"required":1,"bands":["great","good"]}'::jsonb
+   where key = 'egg_stamp';
+  update public.profiles set egg_stamps = 1 where id = u_free2;
+  r := public.fn_egg_stamp_progress(u_free2, 'great');
+  update public.app_config set value = '{"required":3,"bands":["great","good"]}'::jsonb
+   where key = 'egg_stamp';
+  if (r ->> 'egg_granted')::boolean is not true or (r ->> 'count')::integer <> 1
+     or (select count(*) from public.eggs where user_id = u_free2 and acquired_source = 'stamp') <> 2 then
+    raise exception '[FAIL] 1回の呼び出しで卵が2個出た／スタンプが残っていない: %', r;
+  end if;
+  update public.profiles set egg_stamps = 0 where id = u_free2;
 
   -- 4日続けて ◎（確定の本体を過去日で呼ぶ）: 3日目に卵が届き、4日目は2個とも育つ。
   perform pg_temp.t_user(u_days);
@@ -841,22 +875,51 @@ declare
   u      uuid := '00000000-0000-0000-0000-00000000c051';
   u_full uuid := '00000000-0000-0000-0000-00000000c052';
   r jsonb;
+  r2 jsonb;
   e public.eggs;
   i integer;
+  rid uuid := gen_random_uuid();
 begin
   perform pg_temp.t_user(u);
   update public.profiles set gem_balance = 100 where id = u;
-  r := public.fn_buy_premium_egg();
+  r := public.fn_buy_premium_egg(rid);
   if (r ->> 'granted')::boolean or r ->> 'reason' <> 'insufficient_gems'
      or (r ->> 'gem_balance')::integer <> 100 or (r ->> 'cost')::integer <> 120
-     or (select count(*) from public.eggs where user_id = u) <> 0 then
-    raise exception '[FAIL] ジェムが足りないのに交換できた／残高が動いた: %', r;
+     or (r ->> 'replayed')::boolean
+     or (select count(*) from public.eggs where user_id = u) <> 0
+     or (select count(*) from public.egg_grants where user_id = u) <> 0 then
+    raise exception '[FAIL] ジェムが足りないのに交換できた／残高が動いた／番号を記録した: %', r;
   end if;
 
+  -- 交換できなかった番号は記録していないので、同じ番号であとからやり直せる。
   update public.profiles set gem_balance = 250 where id = u;
-  r := public.fn_buy_premium_egg();
-  if (r ->> 'granted')::boolean is not true or (r ->> 'gem_balance')::integer <> 130 then
+  r := public.fn_buy_premium_egg(rid);
+  if (r ->> 'granted')::boolean is not true or (r ->> 'gem_balance')::integer <> 130
+     or (r ->> 'replayed')::boolean then
     raise exception '[FAIL] 交換に失敗／120 引かれていない: %', r;
+  end if;
+
+  -- 同じ番号をもう一度受け取ったら（返事が届かずにやり直した・二重に押した）、
+  -- 前の結果を返して、もう一度は引かない。卵も増えない。
+  r2 := public.fn_buy_premium_egg(rid);
+  if (r2 ->> 'granted')::boolean is not true or (r2 ->> 'replayed')::boolean is not true
+     or r2 ->> 'egg_id' is distinct from r ->> 'egg_id'
+     or (r2 ->> 'gem_balance')::integer <> 130 or (r2 ->> 'cost')::integer <> 120
+     or (select gem_balance from public.profiles where id = u) <> 130
+     or (select count(*) from public.eggs where user_id = u) <> 1
+     or (select count(*) from public.egg_grants where user_id = u and source = 'gem') <> 1 then
+    raise exception '[FAIL] 同じ番号の2回目で、もう一度引いた／卵が増えた: %', r2;
+  end if;
+
+  -- 番号なしは受け付けない。
+  begin
+    r2 := public.fn_buy_premium_egg(null);
+    raise exception '[FAIL] 番号なしで交換できた: %', r2;
+  exception when sqlstate '22023' then
+    null;
+  end;
+  if (select gem_balance from public.profiles where id = u) <> 130 then
+    raise exception '[FAIL] 番号なしの呼び出しで残高が動いた';
   end if;
   select * into e from public.eggs where id = (r ->> 'egg_id')::uuid;
   if e.user_id <> u or e.acquired_source <> 'premium' or e.rarity = 'normal' or e.growth_points <> 0 then
@@ -869,12 +932,13 @@ begin
             and (meta ->> 'cost')::integer = 120) <> 1 then
     raise exception '[FAIL] 残高／交換の記録が想定と違う';
   end if;
-  -- 加入していなくても使える。2回目で残り 10、3回目は足りない。
-  r := public.fn_buy_premium_egg();
-  if (r ->> 'granted')::boolean is not true or (r ->> 'gem_balance')::integer <> 10 then
+  -- 加入していなくても使える。別の番号の2回目で残り 10、3回目は足りない。
+  r := public.fn_buy_premium_egg(gen_random_uuid());
+  if (r ->> 'granted')::boolean is not true or (r ->> 'gem_balance')::integer <> 10
+     or (r ->> 'replayed')::boolean then
     raise exception '[FAIL] 2回目の交換に失敗: %', r;
   end if;
-  r := public.fn_buy_premium_egg();
+  r := public.fn_buy_premium_egg(gen_random_uuid());
   if (r ->> 'granted')::boolean or r ->> 'reason' <> 'insufficient_gems' then
     raise exception '[FAIL] 残り 10 で交換できた: %', r;
   end if;
@@ -888,7 +952,7 @@ begin
   for i in 1..20 loop
     perform pg_temp.t_egg(u_full, 'storage', null, false);
   end loop;
-  r := public.fn_buy_premium_egg();
+  r := public.fn_buy_premium_egg(gen_random_uuid());
   if (r ->> 'granted')::boolean or r ->> 'reason' <> 'storage_full'
      or (select gem_balance from public.profiles where id = u_full) <> 500
      or (select count(*) from public.eggs where user_id = u_full) <> 23 then
@@ -898,12 +962,27 @@ begin
   -- 値段が 0 以下の設定では交換させない（ただで配らない）。
   update public.app_config set value = '0'::jsonb where key = 'gem_egg_cost';
   perform set_config('request.jwt.claim.sub', u::text, false);
-  r := public.fn_buy_premium_egg();
+  r := public.fn_buy_premium_egg(gen_random_uuid());
   update public.app_config set value = '120'::jsonb where key = 'gem_egg_cost';
   if (r ->> 'granted')::boolean or r ->> 'reason' <> 'unavailable' then
     raise exception '[FAIL] 値段 0 で交換できた: %', r;
   end if;
-  raise notice '=== 6. ジェム交換（不足は不可 / 120 引く / 満杯は引かない / 値段0は不可）PASS ===';
+
+  -- ほかの人が同じ番号を使っても、その人の1回ぶんとして交換できる（番号は本人ごと）。
+  update public.profiles set gem_balance = 500 where id = u_full;
+  delete from public.eggs
+   where id = (select id from public.eggs where user_id = u_full and location = 'storage' limit 1);
+  perform set_config('request.jwt.claim.sub', u_full::text, false);
+  r := public.fn_buy_premium_egg(rid);
+  if (r ->> 'granted')::boolean is not true or (r ->> 'replayed')::boolean
+     or (r ->> 'gem_balance')::integer <> 380 then
+    raise exception '[FAIL] ほかの人の番号に引きずられた: %', r;
+  end if;
+  -- 引数なしの形は残っていない（番号なしで呼べる入口を残さない）。
+  if to_regprocedure('public.fn_buy_premium_egg()') is not null then
+    raise exception '[FAIL] 引数なしの fn_buy_premium_egg が残っている';
+  end if;
+  raise notice '=== 6. ジェム交換（不足は不可 / 120 引く / 同じ番号は1回ぶん / 満杯は引かない / 値段0は不可）PASS ===';
 end $$;
 
 -- ----------------------------------------------------------------------------
@@ -1183,7 +1262,7 @@ begin
   -- アプリが呼ぶ入口: authenticated だけ。
   foreach v_fn in array array[
     'public.fn_egg_supply_status()', 'public.fn_claim_stamp_egg()',
-    'public.fn_claim_premium_eggs()', 'public.fn_buy_premium_egg()'] loop
+    'public.fn_claim_premium_eggs()', 'public.fn_buy_premium_egg(uuid)'] loop
     if not has_function_privilege('authenticated', v_fn, 'EXECUTE')
        or has_function_privilege('anon', v_fn, 'EXECUTE') then
       raise exception '[FAIL] % は authenticated だけが呼べるはず', v_fn;

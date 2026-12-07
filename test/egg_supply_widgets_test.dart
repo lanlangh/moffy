@@ -284,6 +284,29 @@ void main() {
       );
     });
 
+    testWidgets('やり直しで「前の交換が済んでいた」と分かったら、もう一度は引いていないと伝える',
+        (tester) async {
+      final supply = _FakeSupply(supplyStatus(gems: 160))
+        ..statusAfterChange = supplyStatus(gems: 40)
+        ..gemReplayed = true;
+      await pumpSheet(tester, supply: supply);
+
+      await tester.tap(find.widgetWithText(ElevatedButton, '交換する'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.tap(find.widgetWithText(TextButton, '交換する'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      await settle(tester);
+
+      expect(
+        find.text('さきほどの交換は完了していました（ジェムは1回ぶんだけ使っています）'),
+        findsOneWidget,
+      );
+      expect(find.text('プレミアムたまごが1個届きました'), findsNothing);
+      expect(find.text('所持 40 / 必要 120'), findsOneWidget);
+    });
+
     testWidgets('交換をやめると、ジェムは減らない', (tester) async {
       final supply = _FakeSupply(supplyStatus(gems: 160));
       await pumpSheet(tester, supply: supply);
@@ -1197,6 +1220,9 @@ class _FakeSupply implements EggSupplyRepository {
   int premiumClaims = 0;
   int gemBuys = 0;
 
+  /// true なら、ジェム交換は「この番号の交換は前に済んでいた」と返す。
+  bool gemReplayed = false;
+
   void _advance() {
     final failed = failure;
     if (failed != null) throw failed;
@@ -1242,7 +1268,7 @@ class _FakeSupply implements EggSupplyRepository {
   }
 
   @override
-  Future<GemEggPurchase> buyPremiumEgg() async {
+  Future<GemEggPurchase> buyPremiumEgg({required String requestId}) async {
     gemBuys++;
     final cost = status.gems.eggCost;
     _advance();
@@ -1252,6 +1278,7 @@ class _FakeSupply implements EggSupplyRepository {
       eggId: 'egg-gem',
       gemBalance: status.gems.balance,
       cost: cost,
+      replayed: gemReplayed,
     );
   }
 }
