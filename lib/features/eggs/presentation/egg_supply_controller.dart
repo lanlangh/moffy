@@ -55,11 +55,38 @@ class EggSupplyController extends AsyncNotifier<EggSupplyStatus> {
   /// 購入の直後の、もう一度の読み直し。
   Timer? _premiumRecheck;
 
-  /// 返事をまだ受け取っていないジェム交換の番号。
+  /// 返事が届かなかったジェム交換を、同じ番号でやり直す時間。
+  ///
+  /// これを過ぎたら新しい交換として頼む。番号をいつまでも持っていると、何日もあとの交換が
+  /// 「前の交換は済んでいました」で空振りする（ジェムが足りなくなってボタンを押せないまま
+  /// 番号だけが残る場合がある）。
+  static const Duration gemRequestRetryWindow = Duration(minutes: 10);
+
+  /// 返事をまだ受け取っていないジェム交換の番号と、それを作った時刻。
   ///
   /// 返事が届かなかった交換は、サーバーでは済んでいるかもしれない。やり直すときに同じ番号を
   /// 送れば、サーバーは同じ1回として扱う（二重に引かない）。返事が届いたら空にする。
+  /// 番号はアプリが動いているあいだだけ持つ（アプリを終了したあとのやり直しは新しい番号に
+  /// なる。そのときは、起動時の読み直しで減ったジェムが見えている）。
   String? _pendingGemRequestId;
+  DateTime? _pendingGemRequestAt;
+
+  /// ジェム交換1回ぶんの番号。やり直しなら前の番号、そうでなければ新しく作る。
+  String _gemRequestId() {
+    final now = ref.read(eggSupplyClockProvider)();
+    final id = _pendingGemRequestId;
+    final at = _pendingGemRequestAt;
+    if (id != null &&
+        at != null &&
+        !now.isBefore(at) &&
+        now.difference(at) <= gemRequestRetryWindow) {
+      return id;
+    }
+    final fresh = newRequestId();
+    _pendingGemRequestId = fresh;
+    _pendingGemRequestAt = now;
+    return fresh;
+  }
 
   @override
   Future<EggSupplyStatus> build() {
@@ -199,14 +226,18 @@ class EggSupplyController extends AsyncNotifier<EggSupplyStatus> {
 
   /// ジェムをプレミアムたまご1個に交換する。
   Future<GemEggPurchase> buyPremiumEgg() async {
-    final requestId = _pendingGemRequestId ??= newRequestId();
+    final requestId = _gemRequestId();
     final result = await _request(
       () => ref
           .read(eggSupplyRepositoryProvider)
           .buyPremiumEgg(requestId: requestId),
     );
     // 返事が届いた（交換できた／できなかった）。次の交換は新しい番号で頼む。
-    _pendingGemRequestId = null;
+    // （この呼び出しの番号のときだけ空にする。あとから作られた別の番号は消さない。）
+    if (_pendingGemRequestId == requestId) {
+      _pendingGemRequestId = null;
+      _pendingGemRequestAt = null;
+    }
     if (result.granted) {
       final analytics = ref.read(analyticsProvider);
       analytics.capture(AnalyticsEvents.gemEggExchanged);
@@ -228,6 +259,10 @@ class EggSupplyController extends AsyncNotifier<EggSupplyStatus> {
     if (eggsChanged) await _reloadEggs();
   }
 }
+
+/// いまの時刻を返す関数（テストから差し替える）。
+final eggSupplyClockProvider =
+    Provider<DateTime Function()>((ref) => DateTime.now);
 
 final eggSupplyControllerProvider =
     AsyncNotifierProvider<EggSupplyController, EggSupplyStatus>(

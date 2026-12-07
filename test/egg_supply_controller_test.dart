@@ -30,12 +30,17 @@ void main() {
   /// テストから切り替える「課金の状態」（[isPremiumProvider] の代わり）。
   final premiumFlag = StateProvider<bool>((ref) => false);
 
-  ProviderContainer containerWith(_FakeSupply supply, {_FakeEggs? eggs}) {
+  ProviderContainer containerWith(
+    _FakeSupply supply, {
+    _FakeEggs? eggs,
+    DateTime Function()? clock,
+  }) {
     final container = ProviderContainer(
       overrides: [
         eggSupplyRepositoryProvider.overrideWithValue(supply),
         eggRepositoryProvider.overrideWithValue(eggs ?? _FakeEggs()),
         isPremiumProvider.overrideWith((ref) => ref.watch(premiumFlag)),
+        if (clock != null) eggSupplyClockProvider.overrideWithValue(clock),
       ],
     );
     // 画面が開いているあいだと同じように、読み続ける相手を1つ置く。
@@ -220,6 +225,37 @@ void main() {
       // 返事が届いたあとの、次の交換は新しい番号。
       await notifier.buyPremiumEgg();
       expect(supply.gemRequestIds[2], isNot(supply.gemRequestIds[1]));
+    });
+
+    test('やり直しまでに時間があくと（10分を超えると）、新しい番号で頼む', () async {
+      final supply = _FakeSupply(supplyStatus(gems: 300));
+      var now = DateTime(2026, 12, 7, 9);
+      final container = containerWith(supply, clock: () => now);
+      addTearDown(container.dispose);
+      await container.read(eggSupplyControllerProvider.future);
+      final notifier = container.read(eggSupplyControllerProvider.notifier);
+
+      // 返事が届かなかった。
+      supply.failure = const NetworkFailure('接続してからもう一度お試しください');
+      await expectLater(
+        notifier.buyPremiumEgg(),
+        throwsA(isA<NetworkFailure>()),
+      );
+      // 9分後のやり直しも届かなかった: まだ同じ番号。
+      now = now.add(const Duration(minutes: 9));
+      await expectLater(
+        notifier.buyPremiumEgg(),
+        throwsA(isA<NetworkFailure>()),
+      );
+      expect(supply.gemRequestIds[1], supply.gemRequestIds[0]);
+
+      // 最初から 10 分を超えたあと（何日もあとでも同じ）: 新しい交換として頼む。
+      // 古い番号のままだと「前の交換は済んでいました」で空振りする。
+      now = now.add(const Duration(minutes: 2));
+      supply.failure = null;
+      await notifier.buyPremiumEgg();
+      expect(supply.gemRequestIds, hasLength(3));
+      expect(supply.gemRequestIds[2], isNot(supply.gemRequestIds[0]));
     });
 
     test('交換できなかった返事（ジェム不足など）が届いたあとも、次は新しい番号', () async {
