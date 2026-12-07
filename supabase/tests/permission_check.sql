@@ -2,7 +2,11 @@
 -- 経済セキュリティ・エピックのライブ最終証明（信頼境界の検証）。
 -- BACKEND_SETUP.md §3 の RPC 権限グリッド ＋ 列レベル GRANT（G-2/G-3/H4-1/M4-1/C-1/C-3）を
 -- 実 DB に対して自己検証する。期待と異なれば RAISE EXCEPTION で失敗させる（CI ゲート化）。
--- migration 0001〜0019 適用後に実行する前提（DB Verify / DB SQL Test ワークフローから呼ぶ）。
+-- migration 0001〜0020 適用後に実行する前提（DB Permission Check / DB SQL Test ワークフローから呼ぶ）。
+-- ⚠️ 0020 でたまごの入口（fn_egg_supply_status / fn_claim_stamp_egg / fn_claim_premium_eggs /
+--    fn_buy_premium_egg）と内部ヘルパ6本、profiles の4列、egg_grants が新設された。
+--    内部ヘルパ・新しい列・egg_grants はクライアントから触れないこと（触れると、スタンプや
+--    プレミアムたまごを好きなだけ作れる）。
 -- ⚠️ 0019 で内部ヘルパ fn_place_new_egg（卵の置き場所）と quest_progress_value（進捗の値）が
 --    新設された。どちらもクライアントから呼べないこと（呼べると卵を無限に作れる）。
 -- ⚠️ 0011 で確定の入口が fn_submit_and_finalize_day 一本になり、fn_finalize_day 本体・
@@ -45,6 +49,19 @@ declare
     -- 0019: 内部ヘルパ（definer 関数からだけ呼ぶ）。
     'fn_place_new_egg',          jsonb_build_array(false, false),
     'quest_progress_value',      jsonb_build_array(false, false),
+    -- 0020: たまごの入口（アプリが呼ぶ）。本人のぶんだけを読む・書く definer。
+    'fn_egg_supply_status',      jsonb_build_array(true,  false),
+    'fn_claim_stamp_egg',        jsonb_build_array(true,  false),
+    'fn_claim_premium_eggs',     jsonb_build_array(true,  false),
+    'fn_buy_premium_egg',        jsonb_build_array(true,  false),
+    -- 0020: 内部ヘルパ（definer 関数・トリガーからだけ呼ぶ）。引数で他人の id を渡せるので、
+    --   クライアントから呼べると他人にも自分にも卵・スタンプを作れる。
+    'fn_is_premium_active',      jsonb_build_array(false, false),
+    'fn_roll_egg_rarity',        jsonb_build_array(false, false),
+    'fn_grant_welcome_eggs',     jsonb_build_array(false, false),
+    'fn_egg_stamp_progress',     jsonb_build_array(false, false),
+    'fn_premium_egg_state',      jsonb_build_array(false, false),
+    'fn_entitlements_track_premium_since', jsonb_build_array(false, false),
     'cfg',                       jsonb_build_array(false, false),
     'cfg_int',                   jsonb_build_array(false, false),
     'cfg_num',                   jsonb_build_array(false, false),
@@ -245,6 +262,12 @@ declare
     array['profiles','usual_minutes','UPDATE','false'],
     array['profiles','usual_minutes_source','UPDATE','false'],
     array['profiles','usual_minutes_updated_at','UPDATE','false'],
+    -- 0020: スタンプの数・「最初の3個」の印・たまご便の時計。クライアントが直接書けると、
+    --   スタンプを 3 にして卵を作る／時計を巻き戻してプレミアムたまごを何度も受け取れる。
+    array['profiles','egg_stamps','UPDATE','false'],
+    array['profiles','welcome_eggs_granted_at','UPDATE','false'],
+    array['profiles','premium_egg_last_at','UPDATE','false'],
+    array['profiles','premium_first_egg_at','UPDATE','false'],
     -- == 正（true であるべき）== 正規の書込み列 ==
     array['profiles','display_name','UPDATE','true'],
     array['eggs','slot_index','UPDATE','true'],
@@ -289,6 +312,18 @@ begin
   --   (definer トリガ) の責務。
   if has_table_privilege('authenticated', 'public.profiles'::regclass, 'INSERT') then
     raise warning '[§3-B FAIL] authenticated が profiles に INSERT 可（任意timezoneで行を作れる＝当日確定の穴）';
+    fail_count := fail_count + 1;
+  end if;
+
+  -- 0020: egg_grants（卵を配った記録 / 二重付与を防ぐ一意キー）はクライアントから
+  --   読めない・書けない。書けると、まだ受け取っていない配達ぶんの記録を先に作って
+  --   受け取りを壊せる（読めても実害は小さいが、開ける理由が無い）。
+  if has_table_privilege('authenticated', 'public.egg_grants'::regclass, 'SELECT')
+     or has_table_privilege('authenticated', 'public.egg_grants'::regclass, 'INSERT')
+     or has_table_privilege('authenticated', 'public.egg_grants'::regclass, 'UPDATE')
+     or has_table_privilege('authenticated', 'public.egg_grants'::regclass, 'DELETE')
+     or has_table_privilege('anon', 'public.egg_grants'::regclass, 'SELECT') then
+    raise warning '[§3-B FAIL] クライアントが egg_grants を読める／書ける';
     fail_count := fail_count + 1;
   end if;
 

@@ -176,6 +176,9 @@ where n.nspname = 'public'
     'fn_purge_deleted_accounts',
     'fn_apply_growth','quest_condition_met',
     'fn_place_new_egg','quest_progress_value',
+    'fn_egg_supply_status','fn_claim_stamp_egg','fn_claim_premium_eggs','fn_buy_premium_egg',
+    'fn_is_premium_active','fn_roll_egg_rarity','fn_grant_welcome_eggs',
+    'fn_egg_stamp_progress','fn_premium_egg_state','fn_entitlements_track_premium_since',
     'cfg','cfg_int','cfg_num','streak_multiplier')
 order by p.proname;
 ```
@@ -199,6 +202,16 @@ order by p.proname;
 | `quest_condition_met` (内部専用 / C-1) | **false** | false | **true** |
 | `fn_place_new_egg` (内部専用 / 0019・卵の置き場所。呼べると卵を無限に作れる) | **false** | false | **true** |
 | `quest_progress_value` (内部専用 / 0019・進捗バーの値) | **false** | false | **true** |
+| `fn_egg_supply_status` (公開RPC / 0020・「たまごを手に入れる」の状態) | **true** | false | **true** |
+| `fn_claim_stamp_egg` (公開RPC / 0020・たまっているスタンプの卵を受け取る) | **true** | false | **true** |
+| `fn_claim_premium_eggs` (公開RPC / 0020・プレミアムたまご便を受け取る) | **true** | false | **true** |
+| `fn_buy_premium_egg` (公開RPC / 0020・ジェム交換) | **true** | false | **true** |
+| `fn_is_premium_active` (内部専用 / 0020・加入中か＝is_premium かつ 期限が未来) | **false** | false | **true** |
+| `fn_roll_egg_rarity` (内部専用 / 0020・卵のレア度の抽選) | **false** | false | **true** |
+| `fn_grant_welcome_eggs` (内部専用 / 0020・最初の3個。呼べると他人にも卵を作れる) | **false** | false | **true** |
+| `fn_egg_stamp_progress` (内部専用 / 0020・スタンプ。呼べるとスタンプを好きなだけ進められる) | **false** | false | **true** |
+| `fn_premium_egg_state` (内部専用 / 0020・たまご便の状態) | **false** | false | **true** |
+| `fn_entitlements_track_premium_since` (トリガー専用 / 0020) | **false** | false | **true** |
 | `cfg` / `cfg_int` / `cfg_num` (内部専用) | **false** | false | true |
 | `streak_multiplier` (内部専用) | **false** | false | true |
 

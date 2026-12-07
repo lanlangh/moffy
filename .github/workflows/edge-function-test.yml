@@ -1,0 +1,50 @@
+name: Edge Function Test
+
+# Supabase Edge Function（supabase/functions/**）の型検査と単体テスト。
+#
+# なぜ必要か:
+#   RevenueCat の Webhook は「誰が加入中か」をサーバーに書く唯一の経路で、保管上限と
+#   プレミアムたまご便（migration 0020）の土台になる。Deno/TypeScript なので Flutter の CI
+#   （dart analyze / flutter test）では検査されず、これまではデプロイするまで型の間違いにも
+#   気づけなかった。
+#
+# やること:
+#   1. deno check … index.ts の型検査（依存の型は esm.sh から取得する）
+#   2. deno test  … 判定ロジック（entitlement_logic.ts）の単体テスト
+#
+# やらないこと: デプロイ、本番への接続。Secrets は一切使わない。
+#   DB への書き込みと RevenueCat への問い合わせは、デプロイ後に実 Webhook で確かめる。
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'supabase/functions/**'
+      - '.github/workflows/edge-function-test.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - 'supabase/functions/**'
+      - '.github/workflows/edge-function-test.yml'
+  workflow_dispatch:
+
+# GITHUB_TOKEN は読み取りだけ。
+permissions:
+  contents: read
+
+jobs:
+  deno:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Type check (revenuecat-webhook)
+        run: deno check supabase/functions/revenuecat-webhook/index.ts
+
+      - name: Unit tests (判定ロジック)
+        run: deno test supabase/functions/revenuecat-webhook/

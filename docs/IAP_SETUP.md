@@ -146,7 +146,9 @@ flutter build appbundle \
 > ここが**信頼境界の肝**。クライアントの「自分は Pro」を信じない。
 > 実装: `supabase/functions/revenuecat-webhook/index.ts`（Deno/TS）+
 > クライアント配線（`iap_providers.dart` / `server_entitlement.dart` / `iap_service.dart`）。
-> ※ Edge Function は Flutter CI の検査対象外（Deno 未導入）。検証は **デプロイ時 + 実 Webhook 送信**で行う。
+> ※ Edge Function は Flutter の CI（dart analyze / flutter test）では検査されない。
+> 型検査と判定ロジックの単体テストは CI「Edge Function Test」（`deno check` / `deno test`）が回す。
+> DB への書き込みと RevenueCat への問い合わせは **デプロイ後に実 Webhook 送信**で確かめる。
 
 ### 6-0. デプロイ手順（=サーバー反映の有効化）
 
@@ -159,6 +161,10 @@ supabase functions deploy revenuecat-webhook --no-verify-jwt
 supabase secrets set REVENUECAT_WEBHOOK_AUTH=<長いランダム共有シークレット>
 # REVIEWER_APP_USER_IDS は任意（審査用 / カンマ区切りの user_id）
 supabase secrets set REVIEWER_APP_USER_IDS=<reviewer_user_id_1,reviewer_user_id_2>
+# REVENUECAT_SECRET_API_KEY は推奨（購入を別の ID へ移した通知=TRANSFER のとき、移した先の
+# 実際の期限を RevenueCat に問い合わせる。RevenueCat → Project settings → API keys の
+# Secret API key。未設定でも動くが、その場合は移した元の行の期限を引き継ぐ）
+supabase secrets set REVENUECAT_SECRET_API_KEY=<sk_ で始まる Secret API key>
 #
 # ⚠️ SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY は Edge runtime が自動注入するため
 #    手動設定は不要かつ不可（"SUPABASE_" 接頭辞の secrets set は CLI が拒否する）。
@@ -178,6 +184,21 @@ supabase secrets set REVIEWER_APP_USER_IDS=<reviewer_user_id_1,reviewer_user_id_
 | `SUPABASE_SERVICE_ROLE_KEY` | entitlements を RLS バイパスで upsert | **Edge runtime 自動注入**（手動設定不可） |
 | `SUPABASE_URL` | service_role クライアント生成 | **Edge runtime 自動注入**（手動設定不可） |
 | `REVIEWER_APP_USER_IDS` | 審査用に is_premium=true 扱いにする user_id（任意・カンマ区切り） | Supabase Function Secrets（手動設定・任意） |
+| `REVENUECAT_SECRET_API_KEY` | 購入を別の ID へ移した通知（TRANSFER）で、実際の加入状態（期限）を RevenueCat の REST API に問い合わせる | Supabase Function Secrets（手動設定・**推奨**。1.4.0 / migration 0020 から） |
+
+**購入を別の ID へ移したとき（TRANSFER）の扱い**（1.4.0 / migration 0020 から）:
+
+機種変更やアプリの入れ直しでユーザー ID が変わったあと「購入を復元」を押すと、RevenueCat は購入を新しい ID へ移し、TRANSFER を送ってくる。この通知には期限も商品 ID も入っていない。
+
+| 対象 | 書く内容 |
+|---|---|
+| 移した先 | ① RevenueCat に問い合わせた実際の状態（期限つき）→ ② 問い合わせられなければ、移した元の行（自分の DB）の期限を引き継ぐ → ③ どちらも分からなければ**何も書かない**（期限なしの加入中を作らない） |
+| 移した元 | 加入を外す（RevenueCat に問い合わせられて、元が別の購入を自分で持っていれば、その状態を書く） |
+
+- ③ になるのは「キーが未設定」かつ「移した元の行に期限が無い」ときだけ。そのときは次の更新の通知が来るまで、移した先はサーバー側の特典（保管 200・プレミアムたまご便）が有効にならない。**キーを設定しておけば ① で解決する**。
+- キーを設定しているのに問い合わせが失敗したときは 500 を返し、RevenueCat の再送（約 80 分のあいだに 5 回）でもう一度試す。
+- 種別が分からず期限も入っていない通知（`EXPERIMENT_ENROLLMENT` など）は、何も書かない。以前は「期限なしの加入中」として書いていた。
+- 分かっていないこと: 期限が切れた購入を復元したときに RevenueCat が TRANSFER を送るかどうか（公式ドキュメントに記載なし）。送られてきても、①②のどちらでも期限切れとして書くので加入中にはならない。
 
 > ⚠️ いずれも**クライアント（`EXPO_PUBLIC_`/`--dart-define`）に入れない**。クライアントは anon key のみ。
 
