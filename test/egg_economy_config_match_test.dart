@@ -219,7 +219,7 @@ void main() {
     test('確率（SSR 7.4%・約7.6倍・4つの割合）', () {
       expect(store, contains('${EggSupply.premiumSsrPercentLabel}%'));
       expect(store, contains('約${EggSupply.premiumSsrRatioLabel}倍'));
-      final labels = EggSupply.premiumMofiPercentLabels;
+      const labels = EggSupply.premiumMofiPercentLabels;
       expect(
         store,
         contains(
