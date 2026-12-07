@@ -1307,6 +1307,19 @@ begin
     raise exception '[FAIL] 期限が未来のまま外れていた50時間を数えてしまった: %', v;
   end if;
 
+  -- (C2) 加入中の行に、期限が過去の「外す通知」が届いた: 終わった時刻は「受け取った今」。
+  --      通知の期限は使わない（順序が入れ替わって届いた古い通知で、たまっていたぶんを失わせない）。
+  perform pg_temp.t_premium(u, false, now() - interval '2 hours');
+  if (select premium_ended_at from public.entitlements where user_id = u) is distinct from now() then
+    raise exception '[FAIL] 加入中の行を外したとき、終わった時刻が「受け取った今」でない: %',
+      (select premium_ended_at from public.entitlements where user_id = u);
+  end if;
+  perform pg_temp.t_premium(u, true, now() + interval '30 days');
+  select premium_since into v from public.entitlements where user_id = u;
+  if v is distinct from now() - interval '160 hours' then
+    raise exception '[FAIL] 外す通知のあとの入り直しで、たまっていたぶんが変わった: %', v;
+  end if;
+
   -- (D) 受け取ったあとに外れて入り直す: 数えるのは「最後に届けた時刻」から外れた時刻まで。
   --     最後に届けたのは 16 時間前・期限で切れたのは 6 時間前 → たまっていたのは 10 時間。
   update public.profiles
@@ -1333,6 +1346,8 @@ begin
   end if;
 
   -- (F) 外れる → 入り直す を繰り返しても、時計は進まない（増えない）。
+  --     ※ このブロックの中では now() が動かないので、ここで見ているのは「回数を重ねても
+  --       増えない」ことだけ。「外れていた時間を数えない」は (A)(B)(C)(D)(E) と 5 番で見ている。
   for i in 1..3 loop
     perform pg_temp.t_premium(u, false, now() + interval '30 days');
     perform pg_temp.t_premium(u, true, now() + interval '30 days');
@@ -1413,6 +1428,14 @@ begin
   r := public.fn_egg_stamp_progress(u, 'great');
   if (r ->> 'required')::integer <> 3 or (r ->> 'count')::integer <> 1 then
     raise exception '[FAIL] スタンプの設定が壊れているとき、既定値で動いていない: %', r;
+  end if;
+  -- アプリが読む状態（「たまごを手に入れる」）も、同じ既定値で返る（読み込みに失敗しない・
+  -- 表示と実際の動きがずれない）。
+  r := public.fn_egg_supply_status();
+  if (r -> 'stamps' ->> 'required')::integer <> 3 or (r -> 'stamps' ->> 'count')::integer <> 1
+     or (r -> 'stamps' ->> 'claimable')::boolean
+     or (r -> 'premium' ->> 'interval_hours')::integer <> 72 then
+    raise exception '[FAIL] 設定が壊れているとき、状態の取得が既定値で返っていない: %', r;
   end if;
   perform pg_temp.t_premium(u, true, now() + interval '30 days');
   r := public.fn_premium_egg_state(u);

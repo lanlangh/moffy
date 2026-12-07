@@ -88,6 +88,11 @@
 --      drop function if exists public.fn_entitlements_track_premium_since();
 --      drop function if exists public.fn_is_premium_active(uuid);   -- ①のあと（保管上限が使う）
 --      drop function if exists public.fn_cfg_field_int(jsonb, text, integer);   -- ②のあと
+--      ⚠️ トリガーを落としているあいだは、加入が外れても・入り直しても premium_since /
+--         premium_ended_at が動かない。**そのあとで 0020 をもう一度当てるときは、先に**
+--           update public.entitlements set premium_since = null, premium_ended_at = null;
+--         を流す（当て直しのときの埋め込みが、加入中の行を now() から数え直す）。
+--         流さないと、落としていたあいだに外れていた時間まで、たまご便の時計が数える。
 --   ④ app_config の新しいキー（egg_growth_mode / egg_welcome_fill / egg_stamp / premium_egg /
 --      gem_egg_cost）は残して無害（旧関数は読まない）。
 --   ⑤ 追加した列と egg_grants は残して無害。**配った卵は取り上げない**
@@ -269,7 +274,10 @@ revoke all on function public.fn_is_premium_active(uuid)
 --   * はじめて加入した（行が無かった / 前の加入の記録が無い）… premium_since = now()
 --   * 加入中のまま書き直された（更新・期限の延長）            … 前の値を引き継ぐ
 --   * 加入中でなくなった                                      … premium_ended_at に終わった時刻を残す
---       - いま外された（期限より前に外す通知が来た）→ now()
+--       - いま外された（加入中の行に、外す通知が来た）→ now()（通知を受け取った時刻）
+--         通知に入っている期限のほうが早くても使わない。now() なら、余計に数えるのは通知の
+--         配達が遅れたぶんだけ（ふつう数秒。再送でも80分ほど）。通知の期限を使うと、順序が
+--         入れ替わって届いた古い通知で、たまっていたぶんを失わせてしまう。
 --       - 期限で切れていた（あとから失効の通知が来た）→ 前の期限（expires_at）
 --   * 入り直した（加入中でない → 加入中）
 --       premium_since = now() −「前の加入で、受け取らずにたまっていた時間」
@@ -1787,8 +1795,9 @@ begin
     raise exception 'profile_not_found' using errcode = 'P0002';
   end if;
 
-  v_required := greatest(coalesce(
-    (public.cfg('egg_stamp', '{"required":3}'::jsonb) ->> 'required')::integer, 3), 1);
+  -- fn_egg_stamp_progress と同じ読み方（数値でない値は既定値。表示と実際の動きをそろえる）。
+  v_required := greatest(public.fn_cfg_field_int(
+    public.cfg('egg_stamp', '{"required":3}'::jsonb), 'required', 3), 1);
   v_state   := public.fn_premium_egg_state(v_uid);
   v_premium := public.fn_is_premium_active(v_uid);
   select count(*)::integer into v_storage
