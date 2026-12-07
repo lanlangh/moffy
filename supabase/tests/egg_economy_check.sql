@@ -1698,7 +1698,9 @@ begin
   perform set_config('moffy_test.place_mode', 'limited', false);
   perform set_config('moffy_test.place_left', '1', false);
   n := public.fn_grant_welcome_eggs(u3);
-  update public.eggs set location = 'hatched' where user_id = u3 and location = 'storage';
+  --     置けた1個が無くなった（孵化済みへの書き換えは fn_hatch_egg 専管なので、ここでは行を消す。
+  --     配った記録は残る＝通算の数は減らない）。
+  delete from public.eggs where user_id = u3 and location = 'storage';
   perform set_config('moffy_test.place_mode', '', false);
   n := n + public.fn_grant_welcome_eggs(u3);
   if n <> 3
