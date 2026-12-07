@@ -10,10 +10,11 @@ name: Edge Function Test
 #
 # やること:
 #   1. deno check … index.ts の型検査（依存の型は esm.sh から取得する）
-#   2. deno test  … 判定ロジック（entitlement_logic.ts）の単体テスト
+#   2. deno test  … 判定ロジック（entitlement_logic.ts）と、DB への書き込みの段取り
+#                    （entitlement_sync.ts。DB と RevenueCat は差し替え）の単体テスト
 #
 # やらないこと: デプロイ、本番への接続。Secrets は一切使わない。
-#   DB への書き込みと RevenueCat への問い合わせは、デプロイ後に実 Webhook で確かめる。
+#   本物の DB と RevenueCat を相手にした動作は、デプロイ後に実 Webhook で確かめる。
 on:
   push:
     branches: [main]
@@ -46,5 +47,5 @@ jobs:
       - name: Type check (revenuecat-webhook)
         run: deno check supabase/functions/revenuecat-webhook/index.ts
 
-      - name: Unit tests (判定ロジック)
+      - name: Unit tests (判定ロジックと書き込みの段取り)
         run: deno test supabase/functions/revenuecat-webhook/

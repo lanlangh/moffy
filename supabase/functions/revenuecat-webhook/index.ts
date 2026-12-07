@@ -20,18 +20,30 @@
 //   * SUPABASE_SERVICE_ROLE_KEY  … service_role キー (RLS をバイパスして entitlements を書く)。
 //   * REVIEWER_APP_USER_IDS      … (任意) 審査用に is_premium=true 扱いにする app_user_id の
 //                                   カンマ区切りリスト (IAP_SETUP §6-4)。
-//   * REVENUECAT_SECRET_API_KEY  … (推奨) RevenueCat の Secret API key。購入を別の ID へ
-//                                   移した通知 (TRANSFER) には期限が入っていないので、
-//                                   実際の状態を RevenueCat に問い合わせるために使う。
-//                                   未設定なら、移した元の行（自分の DB）から引き継ぐ。
+//   * REVENUECAT_SECRET_API_KEY  … (必須: TRANSFER と TEST の修復) RevenueCat の Secret API
+//                                   key。購入を別の ID へ移した通知 (TRANSFER) には期限が
+//                                   入っていないので、実際の状態を RevenueCat に問い合わせる。
+//                                   未設定だと、移した元の行（自分の DB）に期限があるときしか
+//                                   TRANSFER を反映できず、それ以外は 500 になる。
 //
 // 購入を別の ID へ移したとき (TRANSFER) の扱い（migration 0020 / たまご便の土台）:
+//   処理は entitlement_sync.ts の handleTransfer。
 //   * 移した先 … RevenueCat に問い合わせた実際の状態（期限つき）を書く。問い合わせられなければ
-//                 移した元の行の状態を引き継ぐ。どちらも分からなければ**何も書かない**
-//                 （期限なしの加入中を作らない）。
-//   * 移した元 … 加入を外す（RevenueCat に問い合わせられたら、その実際の状態を書く）。
+//                 移した元の行の状態を引き継ぐ。どちらも分からなければ**何も書かずに 500**
+//                 （期限なしの加入中を作らない。RevenueCat に再送させ、失敗を見える所に残す）。
+//   * 移した元 … 加入を外し、premium_since も空にする（RevenueCat に問い合わせて、まだ別の
+//                 購入で加入中と分かれば、その状態を書く）。
 //   以前は、移した先を is_premium=true・期限なしで書き、移した元を外していなかった
 //   （1つの購入で2つの ID が加入中になり、移した先は次の通知が来るまで期限なしだった）。
+//
+// テストイベント (TEST) の扱い = 以前の版が残した「期限なしの加入中」の修復:
+//   RevenueCat ダッシュボードの Webhook 設定で「Send test event」を押すと動く
+//   （entitlement_sync.ts の reconcileUnlimited）。is_premium=true・期限なしの行
+//   （審査用を除く）を古い順に最大 25 行、RevenueCat に問い合わせて直す:
+//     加入中（期限つき）→ 期限を書く / 未加入 → 外して premium_since を空にする /
+//     RevenueCat でも期限なし・問い合わせ失敗 → そのまま。
+//   約 40 秒で打ち切る。応答の reconcile に件数（notChecked など）が出るので、
+//   残りがあればもう一度押す。REVENUECAT_SECRET_API_KEY が未設定なら何もしない。
 //
 // デプロイ:
 //   supabase functions deploy revenuecat-webhook --no-verify-jwt
@@ -40,9 +52,10 @@
 //
 // 検査:
 //   本ファイルは Deno/TypeScript で、Flutter の dart analyze / flutter test では検証されない。
-//   判定ロジックは entitlement_logic.ts に分けてあり、CI（Edge Function Test）が
-//   型検査（deno check）と単体テスト（deno test）を回す。
-//   DB への書き込みと RevenueCat への問い合わせは、デプロイ後に実 Webhook で確かめる。
+//   判定ロジックは entitlement_logic.ts、DB への書き込みの段取り（TRANSFER / TEST）は
+//   entitlement_sync.ts に分けてあり、CI（Edge Function Test）が型検査（deno check）と
+//   単体テスト（deno test。DB と RevenueCat は差し替え）を回す。
+//   本物の DB と RevenueCat を相手にした動作は、デプロイ後に実 Webhook で確かめる。
 // ============================================================================
 
 import {
@@ -51,17 +64,27 @@ import {
 } from "https://esm.sh/@supabase/supabase-js@2.45.4";
 
 import {
-  carryOverFromSources,
   decideEntitlement,
   ENTITLEMENT_PREMIUM,
   type EntitlementRow,
   type EntitlementState,
-  expiryForDeactivatedSource,
   isRowNewerThanEvent,
   parseSubscriberEntitlement,
-  pickUuids,
   UUID_RE,
 } from "./entitlement_logic.ts";
+import {
+  type DbError,
+  type EntitlementsDb,
+  type FetchPremiumState,
+  handleTransfer,
+  type Logger,
+  reconcileUnlimited,
+  type RowsResult,
+  type SyncContext,
+  type SyncResult,
+  type UpdatePatch,
+  type UpsertRow,
+} from "./entitlement_sync.ts";
 
 // --- RevenueCat Webhook ペイロードの最小型 (必要フィールドのみ) ---
 // 公式仕様: https://www.revenuecat.com/docs/webhooks
@@ -144,7 +167,7 @@ function parseReviewerIds(raw: string | undefined): Set<string> {
  * RevenueCat に、この app_user_id の entitlement `premium` の実際の状態を問い合わせる。
  * 失敗（通信・応答の形が想定外）は null を返す（呼び出し側は「分からない」として扱う）。
  * ※ この API は、存在しない app_user_id を渡すと顧客を新しく作る。ここで渡すのは
- *   TRANSFER の通知に入っていた ID だけなので、必ず存在する。
+ *   TRANSFER の通知に入っていた ID と、Webhook が entitlements に書いた行の ID だけ。
  */
 async function fetchPremiumState(
   appUserId: string,
@@ -184,173 +207,68 @@ async function fetchPremiumState(
   }
 }
 
-interface TransferContext {
-  nowMs: number;
-  eventTsMs: number;
-  eventTsIso: string;
-  reviewerIds: Set<string>;
-  rcApiKey: string | null;
+/** RevenueCat への問い合わせ（キーが無ければ null）。 */
+function premiumStateFetcher(
+  apiKey: string | null,
+  nowMs: number,
+): FetchPremiumState | null {
+  if (apiKey === null) return null;
+  return (appUserId: string) => fetchPremiumState(appUserId, apiKey, nowMs);
 }
 
-/**
- * TRANSFER（購入を別の ID へ移した）を反映する。
- *
- * 順序は「移した先を書く → 移した元を外す」。途中で失敗して RevenueCat が再送しても
- * 同じ結果になるように:
- *   * 移した先は、同じ時刻の通知で書き済みなら書き直さない
- *     （再送のときは移した元がもう外れていて、引き継ぐ材料が変わっているため）。
- *   * 移した元を外すのは何度やっても同じ。
- */
-async function handleTransfer(
-  client: SupabaseClient,
-  event: RcEvent,
-  ctx: TransferContext,
-): Promise<Response> {
-  const toIds = pickUuids(event.transferred_to);
-  // 同じ ID が両方に入っていたら「先」として扱う（外さない）。
-  const fromIds = pickUuids(event.transferred_from).filter((id) =>
-    !toIds.includes(id)
-  );
+/** entitlements への読み書き（entitlement_sync.ts の EntitlementsDb を supabase-js で）。 */
+function supabaseEntitlementsDb(client: SupabaseClient): EntitlementsDb {
+  return {
+    async selectByUserIds(ids: string[]): Promise<RowsResult> {
+      if (ids.length === 0) return { rows: [], error: null };
+      const { data, error } = await client
+        .from("entitlements")
+        .select("user_id, is_premium, expires_at, product_id, last_synced_at")
+        .in("user_id", ids);
+      if (error) return { rows: null, error: { code: error.code ?? null } };
+      return { rows: (data ?? []) as EntitlementRow[], error: null };
+    },
+    async selectUnlimitedPremium(limit: number): Promise<RowsResult> {
+      const { data, error } = await client
+        .from("entitlements")
+        .select("user_id, is_premium, expires_at, product_id, last_synced_at")
+        .eq("is_premium", true)
+        .is("expires_at", null)
+        .order("last_synced_at", { ascending: true, nullsFirst: true })
+        .limit(limit);
+      if (error) return { rows: null, error: { code: error.code ?? null } };
+      return { rows: (data ?? []) as EntitlementRow[], error: null };
+    },
+    async upsert(row: UpsertRow): Promise<{ error: DbError | null }> {
+      const { error } = await client
+        .from("entitlements")
+        .upsert(row, { onConflict: "user_id" });
+      return { error: error ? { code: error.code ?? null } : null };
+    },
+    async update(
+      userId: string,
+      patch: UpdatePatch,
+    ): Promise<{ error: DbError | null }> {
+      const { error } = await client
+        .from("entitlements")
+        .update(patch)
+        .eq("user_id", userId);
+      return { error: error ? { code: error.code ?? null } : null };
+    },
+  };
+}
 
-  if (toIds.length === 0 && fromIds.length === 0) {
-    // 匿名 ID どうしの移動など。entitlements の主キー（uuid）にできないので受理だけする。
-    logInfo("transfer_without_uuid");
-    return json(200, { ok: true, skipped: "no_uuid_in_transfer" });
-  }
+const logger: Logger = { info: logInfo, error: logError };
 
-  // --- 1) 移した元の行を、外す前に読む（引き継ぐ材料 / 外す対象） ---
-  let sourceRows: EntitlementRow[] = [];
-  if (fromIds.length > 0) {
-    const { data, error } = await client
-      .from("entitlements")
-      .select("user_id, is_premium, expires_at, product_id, last_synced_at")
-      .in("user_id", fromIds);
-    if (error) {
-      logError("transfer_select_sources_failed", { code: error.code });
-      return json(500, { error: "select_failed" });
-    }
-    sourceRows = (data ?? []) as EntitlementRow[];
-  }
+/** entitlement_sync.ts の結果を Response にする。 */
+function toResponse(result: SyncResult): Response {
+  return json(result.status, result.body);
+}
 
-  // --- 2) 移した先を書く ---
-  let targetsWritten = 0;
-  let targetsUnverified = 0;
-  for (const toId of toIds) {
-    const { data: existing, error: selErr } = await client
-      .from("entitlements")
-      .select("last_synced_at")
-      .eq("user_id", toId)
-      .maybeSingle();
-    if (selErr) {
-      logError("transfer_select_target_failed", { code: selErr.code });
-      return json(500, { error: "select_failed" });
-    }
-    // 既にこの通知（または、より新しい通知）で書かれている → 書き直さない。
-    if (isRowNewerThanEvent(existing?.last_synced_at as string | null | undefined, ctx.eventTsMs, true)) {
-      logInfo("transfer_target_already_applied");
-      continue;
-    }
-
-    let state: EntitlementState | null = null;
-    let basis = "";
-    if (ctx.reviewerIds.has(toId)) {
-      state = { isPremium: true, expiresAtIso: null, productId: null };
-      basis = "reviewer";
-    }
-    if (state === null && ctx.rcApiKey !== null) {
-      state = await fetchPremiumState(toId, ctx.rcApiKey, ctx.nowMs);
-      if (state !== null) basis = "revenuecat_api";
-    }
-    if (state === null) {
-      state = carryOverFromSources(sourceRows, ctx.nowMs);
-      if (state !== null) basis = "source_row";
-    }
-    if (state === null) {
-      // 分からない。期限なしの加入中は作らない（＝何も書かない）。
-      // 問い合わせのキーがあるのに失敗したときは、RevenueCat に再送させて後でもう一度試す
-      // （再送は約 80 分のあいだに 5 回）。キーが無いときは再送しても変わらないので受理する。
-      if (ctx.rcApiKey !== null) {
-        logError("transfer_target_unverified_retry");
-        return json(500, { error: "transfer_unverified" });
-      }
-      logError("transfer_target_unverified", {
-        hint: "REVENUECAT_SECRET_API_KEY が未設定で、移した元の行にも期限が無い",
-      });
-      targetsUnverified += 1;
-      continue;
-    }
-
-    const { error: upsertErr } = await client
-      .from("entitlements")
-      .upsert(
-        {
-          user_id: toId,
-          is_premium: state.isPremium,
-          rc_app_user_id: toId,
-          product_id: state.productId,
-          expires_at: state.expiresAtIso,
-          last_synced_at: ctx.eventTsIso,
-        },
-        { onConflict: "user_id" },
-      );
-    if (upsertErr) {
-      if (upsertErr.code === "23503") {
-        // auth.users に居ない ID（退会済みなど）。再送しても変わらないので進める。
-        logInfo("transfer_target_not_in_auth");
-        continue;
-      }
-      logError("transfer_upsert_target_failed", { code: upsertErr.code });
-      return json(500, { error: "upsert_failed" });
-    }
-    targetsWritten += 1;
-    logInfo("transfer_target_synced", { basis, isPremium: state.isPremium });
-  }
-
-  // --- 3) 移した元を外す ---
-  let sourcesUpdated = 0;
-  for (const row of sourceRows) {
-    if (ctx.reviewerIds.has(row.user_id)) continue; // 審査用アカウントは外さない
-    // この通知より新しい通知で書かれた行は巻き戻さない（移したあとに入り直した等）。
-    if (isRowNewerThanEvent(row.last_synced_at, ctx.eventTsMs)) {
-      logInfo("transfer_source_newer_ignored");
-      continue;
-    }
-
-    // RevenueCat に問い合わせられたら、その実際の状態を書く（移した元が別の購入を
-    // 自分で持っている場合に、まちがって外さない）。問い合わせられなければ外す。
-    let state: EntitlementState | null = null;
-    if (ctx.rcApiKey !== null) {
-      state = await fetchPremiumState(row.user_id, ctx.rcApiKey, ctx.nowMs);
-    }
-    const update = state !== null && state.isPremium
-      ? {
-        is_premium: true,
-        product_id: state.productId,
-        expires_at: state.expiresAtIso,
-        last_synced_at: ctx.eventTsIso,
-      }
-      : {
-        is_premium: false,
-        expires_at: expiryForDeactivatedSource(row.expires_at, ctx.eventTsMs),
-        last_synced_at: ctx.eventTsIso,
-      };
-
-    const { error: updErr } = await client
-      .from("entitlements")
-      .update(update)
-      .eq("user_id", row.user_id);
-    if (updErr) {
-      logError("transfer_update_source_failed", { code: updErr.code });
-      return json(500, { error: "update_failed" });
-    }
-    sourcesUpdated += 1;
-    logInfo("transfer_source_synced", { isPremium: update.is_premium });
-  }
-
-  return json(200, {
-    ok: true,
-    transfer: { targetsWritten, targetsUnverified, sourcesUpdated },
-  });
+/** REVENUECAT_SECRET_API_KEY（空白だけなら未設定扱い）。 */
+function readRcApiKey(): string | null {
+  const raw = Deno.env.get("REVENUECAT_SECRET_API_KEY");
+  return raw && raw.trim().length > 0 ? raw.trim() : null;
 }
 
 Deno.serve(async (req: Request): Promise<Response> => {
@@ -414,17 +332,23 @@ Deno.serve(async (req: Request): Promise<Response> => {
   //   機種変更やアプリの入れ直しでユーザー ID が変わったあと「購入を復元」を押すと、
   //   RevenueCat は購入を新しい ID へ移し、この通知を送ってくる。
   //   専用の処理（移した先を実際の状態で書く / 移した元を外す）へ回す。
-  if (eventType === "TRANSFER") {
+  // TEST（ダッシュボードの「Send test event」）は、期限なしの加入中の行の修復に使う。
+  //   通知に入っている app_user_id・商品・期限は試験用の値なので、どれも使わない
+  //   （下の通常の処理へ流さないように、ここで分ける）。
+  if (eventType === "TRANSFER" || eventType === "TEST") {
     try {
-      const rawKey = Deno.env.get("REVENUECAT_SECRET_API_KEY");
-      const rcApiKey = rawKey && rawKey.trim().length > 0 ? rawKey.trim() : null;
-      return await handleTransfer(client, event, {
-        nowMs,
-        eventTsMs,
-        eventTsIso,
-        reviewerIds,
-        rcApiKey,
-      });
+      const ctx: SyncContext = { nowMs, eventTsMs, eventTsIso, reviewerIds };
+      const deps = {
+        db: supabaseEntitlementsDb(client),
+        fetchPremiumState: premiumStateFetcher(readRcApiKey(), nowMs),
+        log: logger,
+      };
+      if (eventType === "TRANSFER") {
+        return toResponse(await handleTransfer(deps, event, ctx));
+      }
+      return toResponse(
+        await reconcileUnlimited({ ...deps, clock: () => Date.now() }, ctx),
+      );
     } catch (e) {
       logError("unhandled_exception", {
         eventType,
@@ -434,7 +358,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     }
   }
 
-  // app_user_id が空のイベント (テストイベント等) は受理だけして握る (200)。
+  // app_user_id が空のイベントは受理だけして握る (200)。
   if (appUserId.length === 0) {
     logInfo("event_without_app_user_id", { eventType });
     return json(200, { ok: true, skipped: "no_app_user_id" });

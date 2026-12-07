@@ -42,6 +42,25 @@ def extract_function(sql: str, name: str) -> str:
     return sql[start:end]
 
 
+def assert_latest_definition(name: str, source_file: str) -> None:
+    """土台にする定義が、0020 より前の migration の中で**いちばん新しい定義**であることを確かめる。
+
+    土台のファイル名はこのスクリプトに固定で書いてある。あとから別の migration が同じ関数を
+    定義し直していたら、古い定義から作ってしまい、その修正を黙って巻き戻すことになる。
+    """
+    head = 'create or replace function public.%s(' % name
+    defining = []
+    for f in sorted(os.listdir(MIG)):
+        if not re.match(r'^\d{4}_.*\.sql$', f) or f >= '0020':
+            continue
+        if head in read(f):
+            defining.append(f)
+    assert defining, '%s: どの migration にも定義が無い' % name
+    assert defining[-1] == source_file, (
+        '%s: いちばん新しい定義は %s にある（土台にしているのは %s）。'
+        '土台を直してから作り直すこと' % (name, defining[-1], source_file))
+
+
 def replace_once(text: str, old: str, new: str, label: str) -> str:
     n = text.count(old)
     assert n == 1, '%s: アンカーが %d 箇所（1箇所のはず）:\n%s' % (label, n, old[:160])
@@ -153,11 +172,18 @@ def supply_step(indent: str, band_expr: str) -> str:
         "--   * 卵を置けなければスタンプは消費しない（required で止まり、空いたら届く）。",
         "--   * ここで失敗しても確定そのものは落とさない（pt と卵の加点は上で済んでいる）。",
         "--     plpgsql の例外ブロックは暗黙 savepoint なので、失敗したぶんだけ戻る。",
+        "--   * ただしスタンプは、一時的な失敗（デッドロック・ロック待ちの時間切れ・直列化の失敗）",
+        "--     だけは握らずに確定ごと失敗させる。握ると pt だけが確定して、その日のスタンプは",
+        "--     二度と付かない（次の確定は v_inserted = false）。アプリは確定をやり直すので、",
+        "--     やり直しで pt もスタンプも一緒に付く。「最初の3個」は次の呼び出しで届くので握ってよい。",
         "begin",
         "  v_stamp := public.fn_egg_stamp_progress(v_uid, " + band_expr + ");",
-        "exception when others then",
-        "  raise warning 'fn_finalize_day: stamp step failed: %', sqlerrm;",
-        "  v_stamp := 'null'::jsonb;",
+        "exception",
+        "  when deadlock_detected or lock_not_available or serialization_failure then",
+        "    raise;",
+        "  when others then",
+        "    raise warning 'fn_finalize_day: stamp step failed: %', sqlerrm;",
+        "    v_stamp := 'null'::jsonb;",
         "end;",
         "begin",
         "  v_welcome := public.fn_grant_welcome_eggs(v_uid);",
@@ -612,6 +638,9 @@ create index if not exists idx_egg_grants_user
 -- 書くのは definer 関数だけ。退会の物理削除（auth.users の delete）で cascade される。
 alter table public.egg_grants enable row level security;
 revoke all on public.egg_grants from public, anon, authenticated;
+-- id の通し番号も閉じる（Supabase は public の sequence に anon / authenticated の権限を既定で
+-- 付ける。テーブルには書けないので実害は無いが、番号を空回しされないようにしておく）。
+revoke all on sequence public.egg_grants_id_seq from public, anon, authenticated;
 
 comment on column public.eggs.acquired_source is
   '入手元: starter（最初の卵・補充）/ quest / stamp / welcome（最初の3個）/ premium（たまご便・ジェム交換）/ standard（旧）';
@@ -1352,6 +1381,14 @@ def main() -> None:
     src_0010 = read('0010_storage_cap.sql')
     src_0016 = read('0016_ledger_source_key.sql')
     src_0018 = read('0018_egg_pacing_bands.sql')
+
+    # 土台にする定義が最新であること（0019 までのどれかが定義し直していたら止める）。
+    assert_latest_definition('fn_hatch_egg', '0005_economy_exploit_fix.sql')
+    assert_latest_definition('fn_ensure_first_egg', '0009_ensure_first_egg.sql')
+    assert_latest_definition('fn_eggs_enforce_storage_cap', '0010_storage_cap.sql')
+    assert_latest_definition('fn_apply_growth', '0016_ledger_source_key.sql')
+    assert_latest_definition('fn_finalize_day', '0018_egg_pacing_bands.sql')
+    assert_latest_definition('fn_claim_warmup', '0018_egg_pacing_bands.sql')
 
     parts = [HEADER]
 

@@ -326,6 +326,12 @@ begin
     raise warning '[§3-B FAIL] クライアントが egg_grants を読める／書ける';
     fail_count := fail_count + 1;
   end if;
+  --   id の通し番号も閉じてある（Supabase の既定では anon / authenticated に権限が付く）。
+  if has_sequence_privilege('authenticated', 'public.egg_grants_id_seq'::regclass, 'USAGE')
+     or has_sequence_privilege('anon', 'public.egg_grants_id_seq'::regclass, 'USAGE') then
+    raise warning '[§3-B FAIL] クライアントが egg_grants の通し番号を進められる';
+    fail_count := fail_count + 1;
+  end if;
 
   if fail_count > 0 then
     raise exception '§3-B 列レベルGRANT検証 失敗（% 件）', fail_count;

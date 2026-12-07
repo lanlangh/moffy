@@ -62,6 +62,11 @@ begin
       raise warning '[FAIL] クライアントが egg_grants を読める／書ける';
       v_fail := v_fail + 1;
     end if;
+    if has_sequence_privilege('authenticated', 'public.egg_grants_id_seq', 'usage')
+       or has_sequence_privilege('anon', 'public.egg_grants_id_seq', 'usage') then
+      raise warning '[FAIL] クライアントが egg_grants の通し番号を進められる';
+      v_fail := v_fail + 1;
+    end if;
   end if;
   if has_column_privilege('authenticated', 'public.profiles', 'egg_stamps', 'update')
      or has_column_privilege('authenticated', 'public.profiles', 'premium_egg_last_at', 'update')

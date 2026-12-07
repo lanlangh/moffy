@@ -162,6 +162,9 @@ create index if not exists idx_egg_grants_user
 -- 書くのは definer 関数だけ。退会の物理削除（auth.users の delete）で cascade される。
 alter table public.egg_grants enable row level security;
 revoke all on public.egg_grants from public, anon, authenticated;
+-- id の通し番号も閉じる（Supabase は public の sequence に anon / authenticated の権限を既定で
+-- 付ける。テーブルには書けないので実害は無いが、番号を空回しされないようにしておく）。
+revoke all on sequence public.egg_grants_id_seq from public, anon, authenticated;
 
 comment on column public.eggs.acquired_source is
   '入手元: starter（最初の卵・補充）/ quest / stamp / welcome（最初の3個）/ premium（たまご便・ジェム交換）/ standard（旧）';
@@ -903,11 +906,18 @@ begin
     --   * 卵を置けなければスタンプは消費しない（required で止まり、空いたら届く）。
     --   * ここで失敗しても確定そのものは落とさない（pt と卵の加点は上で済んでいる）。
     --     plpgsql の例外ブロックは暗黙 savepoint なので、失敗したぶんだけ戻る。
+    --   * ただしスタンプは、一時的な失敗（デッドロック・ロック待ちの時間切れ・直列化の失敗）
+    --     だけは握らずに確定ごと失敗させる。握ると pt だけが確定して、その日のスタンプは
+    --     二度と付かない（次の確定は v_inserted = false）。アプリは確定をやり直すので、
+    --     やり直しで pt もスタンプも一緒に付く。「最初の3個」は次の呼び出しで届くので握ってよい。
     begin
       v_stamp := public.fn_egg_stamp_progress(v_uid, null);
-    exception when others then
-      raise warning 'fn_finalize_day: stamp step failed: %', sqlerrm;
-      v_stamp := 'null'::jsonb;
+    exception
+      when deadlock_detected or lock_not_available or serialization_failure then
+        raise;
+      when others then
+        raise warning 'fn_finalize_day: stamp step failed: %', sqlerrm;
+        v_stamp := 'null'::jsonb;
     end;
     begin
       v_welcome := public.fn_grant_welcome_eggs(v_uid);
@@ -1098,11 +1108,18 @@ begin
   --   * 卵を置けなければスタンプは消費しない（required で止まり、空いたら届く）。
   --   * ここで失敗しても確定そのものは落とさない（pt と卵の加点は上で済んでいる）。
   --     plpgsql の例外ブロックは暗黙 savepoint なので、失敗したぶんだけ戻る。
+  --   * ただしスタンプは、一時的な失敗（デッドロック・ロック待ちの時間切れ・直列化の失敗）
+  --     だけは握らずに確定ごと失敗させる。握ると pt だけが確定して、その日のスタンプは
+  --     二度と付かない（次の確定は v_inserted = false）。アプリは確定をやり直すので、
+  --     やり直しで pt もスタンプも一緒に付く。「最初の3個」は次の呼び出しで届くので握ってよい。
   begin
     v_stamp := public.fn_egg_stamp_progress(v_uid, case when v_inserted then v_band else null end);
-  exception when others then
-    raise warning 'fn_finalize_day: stamp step failed: %', sqlerrm;
-    v_stamp := 'null'::jsonb;
+  exception
+    when deadlock_detected or lock_not_available or serialization_failure then
+      raise;
+    when others then
+      raise warning 'fn_finalize_day: stamp step failed: %', sqlerrm;
+      v_stamp := 'null'::jsonb;
   end;
   begin
     v_welcome := public.fn_grant_welcome_eggs(v_uid);

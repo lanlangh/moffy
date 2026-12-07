@@ -24,6 +24,9 @@ name: DB Apply 0020 (egg economy)
 #   いちばん軽い戻し方は設定1行（関数は触らない）:
 #     update public.app_config set value = '"active_only"'::jsonb where key = 'egg_growth_mode';
 #
+# ⚠️ 利用の少ない時間帯に流す。profiles への列の追加は、ロックを待つあいだ（最大で lock_timeout）
+#   ほかの読み書きも待たせる。待ち切れなければ失敗して何も変わらない（もう一度流せばよい）。
+#
 # ⚠️ 取り消しにくい変更: 関数6本の全文置換。適用前の定義は ops スキーマへ保存する
 #   （ロールバック手順は 0020 のヘッダ ⓪〜⑤。ops.snap_0020_functions の def を流せば関数は
 #   戻る。grant/revoke だけは手で再掲）。配った卵は取り上げない。
@@ -157,7 +160,9 @@ jobs:
           echo "### 0020 が足す設定キー（適用前は 0 行のはず。あれば上書きしない）"
           psql "$DB_URL" -c "select key, value from public.app_config where key in ('egg_growth_mode','egg_welcome_fill','egg_stamp','premium_egg','gem_egg_cost') order by key;" || true
           echo "### 影響を受ける人数（件数だけ）"
-          echo "### premium_no_expiry = 期限なしで加入中の行。審査用アカウントのほかに居れば、古い Webhook が TRANSFER で書いた行（次の更新の通知で期限が入る）"
+          echo "### premium_no_expiry = 期限なしで加入中の行。審査用アカウントのほかに居れば、古い Webhook が TRANSFER で書いた行"
+          echo "###   （0020 では期限なし＝加入中なので、そのままだとたまご便がずっと届く。Webhook を再デプロイしたあと、"
+          echo "###     RevenueCat の管理画面で Webhook の「Send test event」を押すと、実際の加入状態に書き直される）"
           psql "$DB_URL" -c "select (select count(*) from (select user_id from public.eggs where location = 'incubating' and slot_index between 1 and 3 group by user_id having count(*) >= 2) t) as users_with_2plus_slotted_eggs, (select count(distinct user_id) from public.eggs where location = 'hatched') as users_who_hatched, (select count(*) from public.entitlements where is_premium and (expires_at is null or expires_at > now())) as premium_active, (select count(*) from public.entitlements where is_premium and expires_at is not null and expires_at <= now()) as premium_flag_but_expired, (select count(*) from public.entitlements where is_premium and expires_at is null) as premium_no_expiry;" || true
 
       # 0020 は適用の時点で残高・卵を書かない。前後で突き合わせる。
@@ -251,7 +256,11 @@ jobs:
         run: |
           echo "✅ 0020 を適用しました。次にやること:"
           echo "  1. 「DB Permission Check」を実行して権限グリッド全体を再確認する（0020 の期待値に更新済み）"
-          echo "  2. Webhook（revenuecat-webhook）を再デプロイする（購入を別の端末へ移したとき、移した元の加入を外す修正）"
+          echo "  2. Supabase の Function Secret に REVENUECAT_SECRET_API_KEY（RevenueCat の Secret API key）を入れてから、"
+          echo "     Webhook（revenuecat-webhook）を再デプロイする（購入を別の端末へ移したとき、移した元の加入を外す修正）。"
+          echo "     キーが無いと、移した先の加入状態を確かめられない通知は失敗（500）になる。手順は docs/IAP_SETUP.md"
+          echo "  2b. 再デプロイのあと、RevenueCat の管理画面で Webhook の「Send test event」を1回押す"
+          echo "     （古い Webhook が書いた「期限なしの加入中」の行を、実際の加入状態に書き直す。応答に件数が出る）"
           echo "  3. 公開中の 1.3.0 で、次の日の確定のあと 卵が複数育つこと・スタンプの卵が届くことを実機で見る"
           echo "  4. そのあとでアプリ 1.4.0 を出す（DB が先・アプリが後）"
           echo "  5. 急いで止めたいとき: update public.app_config set value = '\"active_only\"'::jsonb where key = 'egg_growth_mode';（育つのがメインの1個だけに戻る）"

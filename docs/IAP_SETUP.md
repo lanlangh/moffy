@@ -148,7 +148,8 @@ flutter build appbundle \
 > クライアント配線（`iap_providers.dart` / `server_entitlement.dart` / `iap_service.dart`）。
 > ※ Edge Function は Flutter の CI（dart analyze / flutter test）では検査されない。
 > 型検査と判定ロジックの単体テストは CI「Edge Function Test」（`deno check` / `deno test`）が回す。
-> DB への書き込みと RevenueCat への問い合わせは **デプロイ後に実 Webhook 送信**で確かめる。
+> DB への書き込みの段取り（TRANSFER・テスト通知での照合）は、DB と RevenueCat を差し替えたテストで確かめている。
+> 本物の DB と RevenueCat を相手にした動作は **デプロイ後に実 Webhook 送信**で確かめる。
 
 ### 6-0. デプロイ手順（=サーバー反映の有効化）
 
@@ -157,13 +158,14 @@ flutter build appbundle \
 #    認証は関数内で REVENUECAT_WEBHOOK_AUTH の定数時間比較により行う）
 supabase functions deploy revenuecat-webhook --no-verify-jwt
 
-# 2) Secret を設定（手動設定が必要なのは REVENUECAT_WEBHOOK_AUTH のみ）
+# 2) Secret を設定（手動設定が必要なのは REVENUECAT_WEBHOOK_AUTH と REVENUECAT_SECRET_API_KEY）
 supabase secrets set REVENUECAT_WEBHOOK_AUTH=<長いランダム共有シークレット>
 # REVIEWER_APP_USER_IDS は任意（審査用 / カンマ区切りの user_id）
 supabase secrets set REVIEWER_APP_USER_IDS=<reviewer_user_id_1,reviewer_user_id_2>
-# REVENUECAT_SECRET_API_KEY は推奨（購入を別の ID へ移した通知=TRANSFER のとき、移した先の
-# 実際の期限を RevenueCat に問い合わせる。RevenueCat → Project settings → API keys の
-# Secret API key。未設定でも動くが、その場合は移した元の行の期限を引き継ぐ）
+# REVENUECAT_SECRET_API_KEY は**必須**（1.4.0 / migration 0020 から）。購入を別の ID へ移した
+# 通知=TRANSFER のとき、移した先の実際の期限を RevenueCat に問い合わせる。
+# RevenueCat → Project settings → API keys の Secret API key。**デプロイより先に入れる**
+# （未設定のままだと、移した先の加入状態を確かめられない通知は 500 になる）
 supabase secrets set REVENUECAT_SECRET_API_KEY=<sk_ で始まる Secret API key>
 #
 # ⚠️ SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY は Edge runtime が自動注入するため
@@ -184,7 +186,7 @@ supabase secrets set REVENUECAT_SECRET_API_KEY=<sk_ で始まる Secret API key>
 | `SUPABASE_SERVICE_ROLE_KEY` | entitlements を RLS バイパスで upsert | **Edge runtime 自動注入**（手動設定不可） |
 | `SUPABASE_URL` | service_role クライアント生成 | **Edge runtime 自動注入**（手動設定不可） |
 | `REVIEWER_APP_USER_IDS` | 審査用に is_premium=true 扱いにする user_id（任意・カンマ区切り） | Supabase Function Secrets（手動設定・任意） |
-| `REVENUECAT_SECRET_API_KEY` | 購入を別の ID へ移した通知（TRANSFER）で、実際の加入状態（期限）を RevenueCat の REST API に問い合わせる | Supabase Function Secrets（手動設定・**推奨**。1.4.0 / migration 0020 から） |
+| `REVENUECAT_SECRET_API_KEY` | 購入を別の ID へ移した通知（TRANSFER）と、テスト通知（TEST）での照合で、実際の加入状態（期限）を RevenueCat の REST API に問い合わせる | Supabase Function Secrets（手動設定・**必須**。1.4.0 / migration 0020 から） |
 
 **購入を別の ID へ移したとき（TRANSFER）の扱い**（1.4.0 / migration 0020 から）:
 
@@ -192,12 +194,21 @@ supabase secrets set REVENUECAT_SECRET_API_KEY=<sk_ で始まる Secret API key>
 
 | 対象 | 書く内容 |
 |---|---|
-| 移した先 | ① RevenueCat に問い合わせた実際の状態（期限つき）→ ② 問い合わせられなければ、移した元の行（自分の DB）の期限を引き継ぐ → ③ どちらも分からなければ**何も書かない**（期限なしの加入中を作らない） |
-| 移した元 | 加入を外す（RevenueCat に問い合わせられて、元が別の購入を自分で持っていれば、その状態を書く） |
+| 移した先 | ① RevenueCat に問い合わせた実際の状態（期限つき）→ ② 問い合わせられなければ、移した元の行（自分の DB）の期限を引き継ぐ → ③ どちらも分からなければ**何も書かずに 500 を返す**（期限なしの加入中を作らない。RevenueCat が再送する） |
+| 移した元 | 加入を外し、加入が始まった時刻（`premium_since`）も消す（RevenueCat に問い合わせられて、元が別の購入を自分で持っていれば、その状態を書く） |
 
-- ③ になるのは「キーが未設定」かつ「移した元の行に期限が無い」ときだけ。そのときは次の更新の通知が来るまで、移した先はサーバー側の特典（保管 200・プレミアムたまご便）が有効にならない。**キーを設定しておけば ① で解決する**。
-- キーを設定しているのに問い合わせが失敗したときは 500 を返し、RevenueCat の再送（約 80 分のあいだに 5 回）でもう一度試す。
-- 種別が分からず期限も入っていない通知（`EXPERIMENT_ENROLLMENT` など）は、何も書かない。以前は「期限なしの加入中」として書いていた。
+- ③ になるのは「キーが未設定、または問い合わせが失敗」かつ「移した元の行に期限が無い」ときだけ。RevenueCat の再送（約 80 分のあいだに 5 回）でもう一度試す。再送が尽きると、次の更新の通知が来るまで、移した先はサーバー側の特典（保管 200・プレミアムたまご便）が有効にならない。**だからキーは必ず設定する**（設定してあれば ① で解決する）。失敗した通知は RevenueCat の管理画面（Webhook の履歴）に残る。
+- 移した元の `premium_since` を消すのは、2つのアカウントのあいだで購入を行き来させても、たまご便が両方にたまり続けないようにするため（戻ってきた側は、戻った時刻から数え直す）。
+- 期限の入っていない通知では、加入中にしない（審査用アカウントを除く）。種別が分からない通知（`EXPERIMENT_ENROLLMENT` など）に加えて、購入・更新・解約の通知でも、期限が無ければ何も書かない（商品は月額と年額だけで、買い切りは無い）。以前は「期限なしの加入中」として書いていた。
+
+**古い「期限なしの加入中」の行を直す（テスト通知での照合）**:
+
+1.4.0 より前の Webhook は、TRANSFER の移した先を「期限なしの加入中」で書き、移した元を外していなかった。migration 0020 では「期限なし＝加入中」なので、こうした行にはプレミアムたまご便がずっと届いてしまう。
+
+- 直し方: Webhook を再デプロイしたあと、RevenueCat の管理画面（Project → Integrations → Webhooks）で **「Send test event」を1回押す**。
+- 何が起きるか: この関数はテスト通知（`TEST`）を受け取ると、期限なしで加入中の行（審査用アカウントを除く。1回に最大25行）を RevenueCat に問い合わせ、実際の状態（期限つきの加入中／未加入）に書き直す。応答には件数だけが入る（`checked` / `fixedWithExpiry` / `deactivated` / `stillUnlimited` / `failed` / `notChecked`）。
+- `notChecked` や `failed` が 0 でなければ、もう一度押す。何度押しても結果は同じ（実際の状態に合わせるだけ）。
+- キーが未設定のときは何もしない（応答に `skipped: "no_api_key"` と、対象の行数が出る）。
 - 分かっていないこと: 期限が切れた購入を復元したときに RevenueCat が TRANSFER を送るかどうか（公式ドキュメントに記載なし）。送られてきても、①②のどちらでも期限切れとして書くので加入中にはならない。
 
 > ⚠️ いずれも**クライアント（`EXPO_PUBLIC_`/`--dart-define`）に入れない**。クライアントは anon key のみ。

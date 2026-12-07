@@ -18,6 +18,7 @@
 --   9. 初回ボーナス … 空いている枠方式・卵1個だけに入る
 --  10. premium_since の管理（更新は続き / 猶予を超えた入り直しは数え直し）
 --  11. 権限（内部関数・egg_grants・新しい列）
+--  13. スタンプの手順の失敗（一時的な失敗は確定ごとやり直し / それ以外は確定を落とさない）
 --  12. 既存 RPC の戻り値（公開中の 1.3.0 が読むキーが残っている）
 --
 -- 確かめられないこと: 同時実行（2つの接続から同時に受け取る）。CI は1接続なので、
@@ -1146,6 +1147,29 @@ begin
   if (select premium_since from public.entitlements where user_id = u) is distinct from v_old then
     raise exception '[FAIL] 期限なしの加入で premium_since が変わった';
   end if;
+
+  -- 購入を別の ID へ移された（TRANSFER）: Webhook は移した元を外すときに premium_since も消す。
+  --   外れた行に書いた null は、そのまま残る（トリガーは加入中でない行を触らない）。
+  update public.entitlements
+     set is_premium = false, expires_at = now(), premium_since = null, last_synced_at = now()
+   where user_id = u;
+  if (select premium_since from public.entitlements where user_id = u) is not null then
+    raise exception '[FAIL] 移した元を外したのに premium_since が残った';
+  end if;
+  --   すぐ（猶予の中で）移し戻されても、続きにはしない＝今の時刻から数え直す。
+  --   （続きにすると、2つのアカウントのあいだで購入を行き来させるだけで、
+  --     1つの加入から両方にたまご便がたまり続ける）
+  update public.profiles set premium_egg_last_at = v_old where id = u;
+  perform pg_temp.t_premium(u, true, now() + interval '30 days');
+  if (select premium_since from public.entitlements where user_id = u) is distinct from now() then
+    raise exception '[FAIL] 移し戻しで premium_since が数え直されていない';
+  end if;
+  --   たまご便は、戻ってきた時刻から数える（離れていたあいだのぶんは無い。はじめての1個は別）。
+  if (public.fn_premium_egg_state(u) ->> 'pending')::integer
+       - case when (public.fn_premium_egg_state(u) ->> 'first_pending')::boolean then 1 else 0 end <> 0 then
+    raise exception '[FAIL] 移し戻しの直後に、離れていたあいだのたまご便がたまっている: %',
+      public.fn_premium_egg_state(u);
+  end if;
   raise notice '=== 10. premium_since（加入で開始 / 更新・猶予の中は引き継ぐ / 猶予を超えたら数え直す）PASS ===';
 end $$;
 
@@ -1187,6 +1211,10 @@ begin
   end if;
   if not (select relrowsecurity from pg_class where oid = 'public.egg_grants'::regclass) then
     raise exception '[FAIL] egg_grants の RLS が有効でない';
+  end if;
+  if has_sequence_privilege('authenticated', 'public.egg_grants_id_seq', 'USAGE')
+     or has_sequence_privilege('anon', 'public.egg_grants_id_seq', 'USAGE') then
+    raise exception '[FAIL] egg_grants の通し番号にクライアントの権限が付いている';
   end if;
   -- 新しい列はクライアントから書けない。
   if has_column_privilege('authenticated', 'public.profiles', 'egg_stamps', 'UPDATE')
@@ -1254,6 +1282,73 @@ begin
     raise exception '[FAIL] 状態の戻り値の形が想定と違う: %', r;
   end if;
   raise notice '=== 12. 戻り値の形（1.3.0 が読むキーは残り、新しいキーは足しただけ）PASS ===';
+end $$;
+
+-- ----------------------------------------------------------------------------
+-- 13. スタンプの手順の失敗（fn_finalize_day の例外の扱い）
+-- ----------------------------------------------------------------------------
+-- スタンプの関数を「必ず失敗する」ものに差し替えて確かめる。DDL もトランザクションの中なので、
+-- 最後の rollback で元の定義に戻る（ここで作ったユーザーも残らない）。
+begin;
+
+create or replace function public.fn_egg_stamp_progress(p_uid uuid, p_band text)
+returns jsonb
+language plpgsql
+as $$
+begin
+  if current_setting('moffy_test.stamp_fail', true) = 'transient' then
+    raise exception 'simulated lock timeout' using errcode = '55P03';   -- lock_not_available
+  end if;
+  raise exception 'simulated bug';
+end $$;
+
+do $$
+declare
+  u1 uuid := '00000000-0000-0000-0000-00000000c101';
+  u2 uuid := '00000000-0000-0000-0000-00000000c102';
+  e  uuid;
+  r  jsonb;
+  v_raised boolean := false;
+begin
+  -- 一時的な失敗: 握らない。確定ごと失敗する（＝何も確定しない。やり直せば pt もスタンプも付く）。
+  perform pg_temp.t_user(u1);
+  e := pg_temp.t_egg(u1, 'incubating', 1, true, 0);
+  perform set_config('moffy_test.stamp_fail', 'transient', false);
+  begin
+    r := public.fn_submit_and_finalize_day(pg_temp.t_target(), 50, '{"com.x":50}'::jsonb, 'exact-minutes', true);
+  exception when lock_not_available then
+    v_raised := true;
+  end;
+  if not v_raised then
+    raise exception '[FAIL] スタンプの一時的な失敗が握りつぶされた（その日のスタンプが二度と付かない）: %', r;
+  end if;
+  if (select growth_points from public.eggs where id = e) <> 0
+     or exists (select 1 from public.point_ledger where user_id = u1) then
+    raise exception '[FAIL] 確定が失敗したのに pt が残っている';
+  end if;
+
+  -- それ以外の失敗: 確定そのものは落とさない（pt と卵の加点は済む。スタンプは null）。
+  perform pg_temp.t_user(u2);
+  e := pg_temp.t_egg(u2, 'incubating', 1, true, 0);
+  perform set_config('moffy_test.stamp_fail', 'bug', false);
+  r := public.fn_submit_and_finalize_day(pg_temp.t_target(), 50, '{"com.x":50}'::jsonb, 'exact-minutes', true);
+  if (r ->> 'finalized')::boolean is not true
+     or (select growth_points from public.eggs where id = e) <= 0
+     or r -> 'egg_stamps' is distinct from 'null'::jsonb then
+    raise exception '[FAIL] スタンプの失敗で確定が落ちた／戻り値が想定と違う: %', r;
+  end if;
+  raise notice '=== 13. スタンプの手順の失敗（一時的な失敗は確定ごとやり直し / それ以外は確定を落とさない）PASS ===';
+end $$;
+
+rollback;
+
+-- 元の定義に戻っていること（差し替えたままだと、このあとの検査が全部ずれる）。
+do $$
+begin
+  if position('egg_stamp' in (select prosrc from pg_proc
+                               where oid = 'public.fn_egg_stamp_progress(uuid, text)'::regprocedure)) = 0 then
+    raise exception '[FAIL] fn_egg_stamp_progress が元の定義に戻っていない';
+  end if;
 end $$;
 
 \echo '================ egg_economy_check.sql 完了（すべて PASS）================'

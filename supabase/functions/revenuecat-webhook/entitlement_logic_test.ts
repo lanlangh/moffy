@@ -6,6 +6,7 @@ import { assertEquals } from "jsr:@std/assert@1";
 
 import {
   carryOverFromSources,
+  deactivatedSourcePatch,
   decideEntitlement,
   type EntitlementRow,
   expiryForDeactivatedSource,
@@ -55,12 +56,30 @@ Deno.test("購入・更新: 期限が過去なら加入中にしない（遅れ�
   });
 });
 
-Deno.test("買い切り: 期限なしの有効化イベントは、期限なしの加入中", () => {
-  assertEquals(decide("NON_RENEWING_PURCHASE", null), {
-    action: "write",
-    isPremium: true,
-    expiresAtIso: null,
-  });
+Deno.test("有効化・解約の通知でも、期限が無ければ何も書かない（期限なしの加入中を作らない）", () => {
+  for (
+    const t of [
+      "INITIAL_PURCHASE",
+      "RENEWAL",
+      "PRODUCT_CHANGE",
+      "UNCANCELLATION",
+      "NON_RENEWING_PURCHASE",
+      "SUBSCRIPTION_EXTENDED",
+      "CANCELLATION",
+    ]
+  ) {
+    assertEquals(decide(t, null), { action: "skip", reason: "no_expiration_info" });
+    assertEquals(decide(t, null, { touchesPremium: false }), {
+      action: "skip",
+      reason: "no_expiration_info",
+    });
+  }
+});
+
+Deno.test("失効・支払いの失敗: 期限が無くても加入を外す（期限は空のまま）", () => {
+  for (const t of ["EXPIRATION", "BILLING_ISSUE"]) {
+    assertEquals(decide(t, null), { action: "write", isPremium: false, expiresAtIso: null });
+  }
 });
 
 Deno.test("別の entitlement だけに関係する購入は、premium にしない", () => {
@@ -199,7 +218,7 @@ Deno.test("REST: 支払いの猶予期間中は、猶予の終わりまで加入
   });
 });
 
-Deno.test("REST: 期限なし（買い切り）は期限なしの加入中", () => {
+Deno.test("REST: 期限なし（ダッシュボードからの期限なし付与など）は期限なしの加入中", () => {
   const body = subscriber({
     premium: { expires_date: null, product_identifier: "onetime" },
   });
@@ -299,6 +318,23 @@ Deno.test("移した元の期限: もとの期限と通知の時刻の早いほ�
   // 期限なし・読めない → 通知の時刻。
   assertEquals(expiryForDeactivatedSource(null, NOW), "2026-12-07T00:00:00.000Z");
   assertEquals(expiryForDeactivatedSource("garbage", NOW), "2026-12-07T00:00:00.000Z");
+});
+
+Deno.test("移した元を外す内容: 加入を外し、期限を切り、premium_since を空にする", () => {
+  const iso = "2026-12-07T00:00:00.000Z";
+  assertEquals(deactivatedSourcePatch("2027-01-07T00:00:00Z", NOW, iso), {
+    is_premium: false,
+    expires_at: "2026-12-07T00:00:00.000Z",
+    last_synced_at: iso,
+    premium_since: null,
+  });
+  assertEquals(deactivatedSourcePatch("2026-11-07T00:00:00Z", NOW, iso), {
+    is_premium: false,
+    expires_at: "2026-11-07T00:00:00.000Z",
+    last_synced_at: iso,
+    premium_since: null,
+  });
+  assertEquals(deactivatedSourcePatch(null, NOW, iso).expires_at, iso);
 });
 
 Deno.test("古い再送の判定: 行のほうが新しいときだけ true（同じ時刻は orEqual で切り替え）", () => {

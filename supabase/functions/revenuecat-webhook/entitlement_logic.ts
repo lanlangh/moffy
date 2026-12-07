@@ -40,7 +40,7 @@ export const UUID_RE =
 /** entitlements に書く加入の状態。 */
 export interface EntitlementState {
   isPremium: boolean;
-  /** 期限 (ISO 8601)。null = 期限なし（買い切り・審査用）または不明。 */
+  /** 期限 (ISO 8601)。null = 期限なし（審査用・RevenueCat が期限なしと答えたとき）または不明。 */
   expiresAtIso: string | null;
   productId: string | null;
 }
@@ -58,6 +58,7 @@ export type Decision =
  * RevenueCat には期限を持たない通知（EXPERIMENT_ENROLLMENT / VIRTUAL_CURRENCY_TRANSACTION /
  * INVOICE_ISSUANCE / SUBSCRIBER_ALIAS など）があり、それが届いただけで
  * 「期限なしの加入中」になる経路だった。
+ * 同じ理由で、有効化の通知・解約の通知でも、期限が無ければ何も書かない（審査用は除く）。
  */
 export function decideEntitlement(input: {
   eventType: string;
@@ -76,29 +77,26 @@ export function decideEntitlement(input: {
     return { action: "write", isPremium: true, expiresAtIso: null };
   }
 
-  const expiresAtIso = expirationMs === null
-    ? null
-    : new Date(expirationMs).toISOString();
-  // 期限が未来 (または期限なし) なら有効期間内とみなす。
-  const notExpired = expirationMs === null ? true : expirationMs > nowMs;
-
   if (DEACTIVATING_EVENTS.has(eventType)) {
+    // 外す通知は、期限が入っていなくても外す（期限なしで外すのは安全側）。
+    const expiresAtIso = expirationMs === null
+      ? null
+      : new Date(expirationMs).toISOString();
     return { action: "write", isPremium: false, expiresAtIso };
   }
-  if (ACTIVATING_EVENTS.has(eventType)) {
-    // 期限なし (null) は買い切り・ライフタイム商品。有効化イベントなので premium とする。
-    return { action: "write", isPremium: touchesPremium && notExpired, expiresAtIso };
-  }
-  if (eventType === "CANCELLATION") {
-    // 解約 (自動更新停止)。期限までは premium 維持 (期限が未来なら true)。
-    return { action: "write", isPremium: touchesPremium && notExpired, expiresAtIso };
-  }
 
-  // そのほか（SUBSCRIPTION_PAUSED / REFUND_REVERSED / 未知の種別 など）:
-  //   期限が入っていれば、それを素直に反映する。入っていなければ今の状態を変えない。
+  // ここから先（有効化・解約・そのほか）は、期限が入っていなければ何も書かない。
+  // このアプリが売るのは自動更新の月額・年額だけで、買い切り（期限なし）の商品は無い。
+  // 期限の無い有効化を「期限なしの加入中」として書くと、外れる手段が次の通知だけになる。
   if (expirationMs === null) {
     return { action: "skip", reason: "no_expiration_info" };
   }
+  const expiresAtIso = new Date(expirationMs).toISOString();
+  const notExpired = expirationMs > nowMs;
+
+  // 有効化（購入・更新など）/ 解約（自動更新の停止。期限までは加入中）/
+  // そのほか（SUBSCRIPTION_PAUSED / REFUND_REVERSED / 未知の種別 など）:
+  //   どれも、期限が未来なら加入中として素直に反映する。
   return { action: "write", isPremium: touchesPremium && notExpired, expiresAtIso };
 }
 
@@ -155,7 +153,7 @@ export function parseSubscriberEntitlement(
 
   const rawExpires = ent.expires_date;
   if (rawExpires === null || rawExpires === undefined) {
-    // 期限なし（買い切り・ライフタイム）。
+    // 期限なし。このアプリの商品には無いが、ダッシュボードから期限なしで付与したときなどに起きる。
     return { isPremium: true, expiresAtIso: null, productId };
   }
   if (typeof rawExpires !== "string") return null;
@@ -228,6 +226,33 @@ export function expiryForDeactivatedSource(
   const ms = Date.parse(currentExpiresAt);
   if (Number.isNaN(ms) || ms > eventTsMs) return eventIso;
   return new Date(ms).toISOString();
+}
+
+/** 移した元の行を外すときに書く内容（deactivatedSourcePatch の戻り値）。 */
+export type DeactivatedSourcePatch = {
+  is_premium: false;
+  expires_at: string;
+  last_synced_at: string;
+  premium_since: null;
+};
+
+/**
+ * 移した元の行を外すときの更新内容。
+ * premium_since も空にする。残すと、72 時間以内に2つのアカウントの間で購入の復元を
+ * 行き来したとき、0020 のトリガーが戻るたびに「加入が続いている」と見なし、
+ * 1つの購入で両方のアカウントにたまご便がたまり続ける。
+ */
+export function deactivatedSourcePatch(
+  currentExpiresAt: string | null,
+  eventTsMs: number,
+  eventTsIso: string,
+): DeactivatedSourcePatch {
+  return {
+    is_premium: false,
+    expires_at: expiryForDeactivatedSource(currentExpiresAt, eventTsMs),
+    last_synced_at: eventTsIso,
+    premium_since: null,
+  };
 }
 
 /**
