@@ -401,13 +401,14 @@ begin
   if r->>'band' <> 'great' then
     raise exception '[FAIL] 計測ありの iOS 0 分は ◎ のはず: %', r;
   end if;
-  if not public.quest_condition_met(u_ios0, cond, 'daily', pg_temp.t_target()) then
+  -- 0019: デイリーの period は「結果を受け取った日」＝ 利用日 + 1（確定は常に前日ぶん）。
+  if not public.quest_condition_met(u_ios0, cond, 'daily', pg_temp.t_target() + 1) then
     raise exception '[FAIL] 計測ありの iOS 0 分で reduce_total が未達になっている（0015 の一律除外が残っている）';
   end if;
 
   perform pg_temp.t_user(u_unm);
   r := public.fn_submit_and_finalize_day(pg_temp.t_target(), 0, '{}'::jsonb, 'threshold-achievement', false);
-  if public.quest_condition_met(u_unm, cond, 'daily', pg_temp.t_target()) then
+  if public.quest_condition_met(u_unm, cond, 'daily', pg_temp.t_target() + 1) then
     raise exception '[FAIL] 計測なしの日に reduce_total が達成になっている';
   end if;
   raise notice '=== 6. クエスト reduce_total と is_measured PASS ===';

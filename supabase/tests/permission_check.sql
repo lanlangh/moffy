@@ -2,7 +2,9 @@
 -- 経済セキュリティ・エピックのライブ最終証明（信頼境界の検証）。
 -- BACKEND_SETUP.md §3 の RPC 権限グリッド ＋ 列レベル GRANT（G-2/G-3/H4-1/M4-1/C-1/C-3）を
 -- 実 DB に対して自己検証する。期待と異なれば RAISE EXCEPTION で失敗させる（CI ゲート化）。
--- migration 0001〜0018 適用後に実行する前提（DB Verify / DB SQL Test ワークフローから呼ぶ）。
+-- migration 0001〜0019 適用後に実行する前提（DB Verify / DB SQL Test ワークフローから呼ぶ）。
+-- ⚠️ 0019 で内部ヘルパ fn_place_new_egg（卵の置き場所）と quest_progress_value（進捗の値）が
+--    新設された。どちらもクライアントから呼べないこと（呼べると卵を無限に作れる）。
 -- ⚠️ 0011 で確定の入口が fn_submit_and_finalize_day 一本になり、fn_finalize_day 本体・
 --    profiles.timezone/INSERT・usage_daily への直接書込は剥奪された。0012 で基準値の
 --    母集団が確定済み日だけに絞られた。期待値もそれに合わせてある。
@@ -40,6 +42,9 @@ declare
     'fn_purge_deleted_accounts', jsonb_build_array(false, false),
     'fn_apply_growth',           jsonb_build_array(false, false),
     'quest_condition_met',       jsonb_build_array(false, false),
+    -- 0019: 内部ヘルパ（definer 関数からだけ呼ぶ）。
+    'fn_place_new_egg',          jsonb_build_array(false, false),
+    'quest_progress_value',      jsonb_build_array(false, false),
     'cfg',                       jsonb_build_array(false, false),
     'cfg_int',                   jsonb_build_array(false, false),
     'cfg_num',                   jsonb_build_array(false, false),

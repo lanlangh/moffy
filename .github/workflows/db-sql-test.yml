@@ -11,8 +11,9 @@ name: DB SQL Test
 #   1. postgres サービスコンテナ（素の PostgreSQL）を起動
 #   2. supabase/tests/local_auth_stub.sql で Supabase 相当の土台（anon/authenticated ロール・
 #      auth.users・auth.uid()・既定権限）を作る ← 本番には絶対に流さない
-#   3. 0001〜0018 を順に適用（0006 のトリガーも auth.users があるので動く）
-#   4. permission_check.sql（権限グリッド）と egg_pacing_check.sql（0018 の仕様）を実行
+#   3. 0001〜 を順に適用（0006 のトリガーも auth.users があるので動く）
+#   4. permission_check.sql（権限グリッド）・egg_pacing_check.sql（0018 の仕様）・
+#      quest_claimable_check.sql（0019 の仕様）を実行
 #      → 期待と違えば raise exception で落ちる
 #
 # ⚠️ Secrets は一切使わない（接続先は CI の中のコンテナだけ）。本番の URL を渡してはいけない。
@@ -67,7 +68,7 @@ jobs:
       - name: Bootstrap (Supabase 相当の土台 / ローカル専用)
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/local_auth_stub.sql
 
-      - name: Apply migrations 0001 -> 0018
+      - name: Apply migrations 0001 -> latest
         run: |
           set -e
           for f in supabase/migrations/00*.sql; do
@@ -80,6 +81,9 @@ jobs:
 
       - name: Egg pacing spec (egg_pacing_check.sql)
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/egg_pacing_check.sql
+
+      - name: Quest claimable spec (quest_claimable_check.sql)
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/quest_claimable_check.sql
 
       - name: Drop distribution (distribution_check.sql)
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/distribution_check.sql

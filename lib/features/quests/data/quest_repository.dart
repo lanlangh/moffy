@@ -45,6 +45,10 @@ abstract interface class QuestRepository {
 ///            （daily_tiktok_under_20 は 0013 で is_active=false）
 ///   weekly … weekly_hatch_3 / weekly_points_1000
 ///
+/// 0019（2026-12）で題名・説明・目標を変えた（id はそのまま。「今週1000pt」→「今週300pt」、
+/// 「今週3個孵そう」→「今週1個孵そう」、デイリー2本の文言）。モックの題名・説明・目標が
+/// migration の値と一致することは `test/mock_quests_match_prod_test.dart` が見ている。
+///
 /// 定義を足したり止めたりしたら、migration とこの2か所を必ず一緒に直す。
 const List<String> kMockQuestIds = [
   'daily_reduce_30',
@@ -78,8 +82,8 @@ class MockQuestRepository implements QuestRepository {
       Quest(
         id: 'daily_reduce_30',
         kind: QuestKind.daily,
-        title: '30分減らそう',
-        description: '対象SNSの合計を昨日より30分減らす',
+        title: 'ふだんより30分少なく',
+        description: '昨日のSNS時間が、ふだんより30分以上少なかった',
         condition: QuestCondition(
           type: QuestConditionType.reduceTotal,
           target: 30,
@@ -100,8 +104,8 @@ class MockQuestRepository implements QuestRepository {
       Quest(
         id: 'daily_streak_keep',
         kind: QuestKind.daily,
-        title: '今日もキープ',
-        description: 'ストリークを今日も維持する',
+        title: '連続をキープ',
+        description: '昨日も◎か○で、連続日数が続いた',
         condition: QuestCondition(
           type: QuestConditionType.streakKeep,
           target: 1,
@@ -114,28 +118,28 @@ class MockQuestRepository implements QuestRepository {
       Quest(
         id: 'weekly_hatch_3',
         kind: QuestKind.weekly,
-        title: '今週3個孵そう',
-        description: '今週中に卵を3個孵化させる',
+        title: '今週1個孵そう',
+        description: '今週中に卵を1個孵化させる',
         condition: QuestCondition(
           type: QuestConditionType.hatchCount,
-          target: 3,
+          target: 1,
         ),
         reward: QuestReward(points: 100, gems: 10),
-        progress: 1, // 進行中
+        progress: 0, // 進行中
         isCompleted: false,
         rewardGranted: false,
       ),
       Quest(
         id: 'weekly_points_1000',
         kind: QuestKind.weekly,
-        title: '今週1000pt',
-        description: '今週の基礎ポイントを累計1000pt獲得',
+        title: '今週300pt',
+        description: '今週届いた結果の合計が300pt（◎なら3日分）',
         condition: QuestCondition(
           type: QuestConditionType.pointsEarn,
-          target: 1000,
+          target: 300,
         ),
         reward: QuestReward(points: 0, gems: 20, eggRarity: 'rare'),
-        progress: 640, // 進行中
+        progress: 200, // 進行中
         isCompleted: false,
         rewardGranted: false,
       ),

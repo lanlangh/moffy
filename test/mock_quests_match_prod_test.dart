@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:moffy/core/constants/economy.dart';
@@ -65,5 +68,50 @@ void main() {
       kMockQuestIds,
       reason: '表示順も宣言どおりであること（スクショの見た目が変わるため）',
     );
+  });
+
+  // 0019（2026-12）で題名・説明・目標を変えた。id が同じでも中身がずれると、
+  // Web プレビュー（＝ストアのスクショの元）に本番と違う文言・目標が写る。
+  // 期待値は migration そのものから読む（二重に書くと、片方だけ直して気づけない）。
+  test('モックの題名・説明・目標が migration 0019 の値と一致する', () async {
+    final sql = File('supabase/migrations/0019_quest_claimable.sql')
+        .readAsStringSync();
+    // update public.quest_definitions
+    //    set title = '…',
+    //        description = '…'[,
+    //        condition = '{…}'::jsonb]
+    //  where id = '…';
+    final re = RegExp(
+      r"update public\.quest_definitions\s+set title = '([^']*)',"
+      r"\s+description = '([^']*)'"
+      r"(?:,\s+condition = '([^']*)'::jsonb)?"
+      r"\s+where id = '([a-z0-9_]+)';",
+    );
+    final fromSql = {for (final m in re.allMatches(sql)) m.group(4)!: m};
+    expect(
+      fromSql.keys.toSet(),
+      prodActiveQuestIds,
+      reason: '0019 は有効な4件すべての文言を更新する（正規表現が migration の書式に合っているか）',
+    );
+
+    final container = ProviderContainer(
+      overrides: [isOnlineProvider.overrideWithValue(true)],
+    );
+    addTearDown(container.dispose);
+    final state = await container
+        .read(testRepoProvider)
+        .loadQuests(EconomyParams.defaults);
+
+    for (final q in [...state.daily, ...state.weekly]) {
+      final m = fromSql[q.id]!;
+      expect(q.title, m.group(1), reason: '${q.id} の題名');
+      expect(q.description, m.group(2), reason: '${q.id} の説明');
+      final condition = m.group(3);
+      if (condition != null) {
+        final target =
+            (jsonDecode(condition) as Map<String, dynamic>)['target'] as int;
+        expect(q.condition.target, target, reason: '${q.id} の目標');
+      }
+    }
   });
 }
