@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/iap/iap_providers.dart';
 import '../../../core/observability/analytics_events.dart';
 import '../../../core/observability/observability_providers.dart';
 import '../../../core/sync/day_finalized_tick.dart';
@@ -41,11 +44,42 @@ abstract final class PremiumEggClaimSource {
 /// 受け取り・交換はサーバーの RPC が確定する。ここは頼んで、返事のあとに
 /// 「入手の状態」と「卵の一覧」を読み直すだけ（クライアントは何も加算しない）。
 class EggSupplyController extends AsyncNotifier<EggSupplyStatus> {
+  /// 購入の直後、サーバーがまだ加入を知らなかったときに、もう一度読み直すまでの間。
+  static const Duration premiumRecheckDelay = Duration(seconds: 8);
+
+  /// 読み直しの通し番号。いちばん新しく始めた読み直しの返事だけを状態に入れる
+  /// （遅れて届いた古い返事で、受け取ったあとの状態を上書きしない）。
+  int _refreshSeq = 0;
+
+  /// 購入の直後の、もう一度の読み直し。
+  Timer? _premiumRecheck;
+
   @override
   Future<EggSupplyStatus> build() {
     // 前日分が確定するとスタンプが増える（fn_finalize_day）。確定の合図で読み直す。
     ref.watch(dayFinalizedTickProvider);
+    // 課金の状態が変わったら読み直す。読み直さないと、購入してたまごタブに戻っても
+    // 前に読んだ「未加入」のままで、たまご便の案内が出ない。
+    ref.listen<bool>(isPremiumProvider, (previous, next) {
+      if (previous == next) return;
+      unawaited(_onPremiumChanged(next));
+    });
+    ref.onDispose(() => _premiumRecheck?.cancel());
+    // ここから読み込みを始める。これより前に始めた読み直しの返事は使わない。
+    _refreshSeq++;
     return _load();
+  }
+
+  Future<void> _onPremiumChanged(bool isPremium) async {
+    _premiumRecheck?.cancel();
+    _premiumRecheck = null;
+    await refresh();
+    // サーバーが加入を知るのは、ストアからの通知（Webhook）が届いてから。数秒おくれることが
+    // ある。まだ「未加入」の返事なら、少しおいてもう一度だけ読み直す（それでも未加入なら、
+    // シートの「もう一度確かめる」から読み直せる）。
+    if (isPremium && state.valueOrNull?.premium.active == false) {
+      _premiumRecheck = Timer(premiumRecheckDelay, () => unawaited(refresh()));
+    }
   }
 
   Future<EggSupplyStatus> _load() async {
@@ -78,13 +112,42 @@ class EggSupplyController extends AsyncNotifier<EggSupplyStatus> {
 
   /// 読み直す。表示中の値があればそれを出したまま、新しい返事で差し替える。
   Future<void> refresh() async {
+    final seq = ++_refreshSeq;
     if (!state.hasValue) state = const AsyncValue.loading();
-    state = await AsyncValue.guard(_load);
+    final next = await AsyncValue.guard(_load);
+    // あとから始めた読み直しがあれば、そちらの返事に任せる。
+    if (seq != _refreshSeq) return;
+    state = next;
+  }
+
+  /// サーバーへの頼みごと（受け取り・交換）を1つ実行する。
+  ///
+  /// 返事を受け取れずに終わったとき（途中で通信が切れた等）は、サーバーでは確定している
+  /// かもしれない。読み直してから失敗を伝える（古い「受け取る」やジェムの数を残さない）。
+  Future<T> _request<T>(Future<T> Function() call) async {
+    try {
+      return await call();
+    } catch (_) {
+      await _refreshAfterFailure();
+      rethrow;
+    }
+  }
+
+  /// 失敗のあとの読み直し。読めたときだけ差し替える（通信が切れたままなら、いまの表示を
+  /// 残す。行ごと消して「読み込めませんでした」にしない）。
+  Future<void> _refreshAfterFailure() async {
+    final seq = ++_refreshSeq;
+    final next = await AsyncValue.guard(_load);
+    if (seq != _refreshSeq || next.hasError) return;
+    state = next;
+    await _reloadEggs();
   }
 
   /// そろっているスタンプをたまご1個に替える。
   Future<StampEggClaim> claimStampEgg() async {
-    final result = await ref.read(eggSupplyRepositoryProvider).claimStampEgg();
+    final result = await _request(
+      () => ref.read(eggSupplyRepositoryProvider).claimStampEgg(),
+    );
     if (result.granted) {
       final analytics = ref.read(analyticsProvider);
       analytics.capture(AnalyticsEvents.stampEggClaimed);
@@ -103,8 +166,9 @@ class EggSupplyController extends AsyncNotifier<EggSupplyStatus> {
   /// たまっているプレミアムたまご便を受け取る。
   /// [source] はどこから受け取ったか（[PremiumEggClaimSource] / 計測用）。
   Future<PremiumEggClaim> claimPremiumEggs({required String source}) async {
-    final result =
-        await ref.read(eggSupplyRepositoryProvider).claimPremiumEggs();
+    final result = await _request(
+      () => ref.read(eggSupplyRepositoryProvider).claimPremiumEggs(),
+    );
     if (result.anyGranted) {
       final analytics = ref.read(analyticsProvider);
       analytics.capture(
@@ -128,7 +192,9 @@ class EggSupplyController extends AsyncNotifier<EggSupplyStatus> {
 
   /// ジェムをプレミアムたまご1個に交換する。
   Future<GemEggPurchase> buyPremiumEgg() async {
-    final result = await ref.read(eggSupplyRepositoryProvider).buyPremiumEgg();
+    final result = await _request(
+      () => ref.read(eggSupplyRepositoryProvider).buyPremiumEgg(),
+    );
     if (result.granted) {
       final analytics = ref.read(analyticsProvider);
       analytics.capture(AnalyticsEvents.gemEggExchanged);

@@ -198,6 +198,7 @@ abstract final class EggSupply {
   /// プレミアムたまご便の注意書き（課金画面に並べる）。
   static const List<String> premiumEggNotes = [
     '受け取らずにためておけるのは$premiumEggMaxPending個まで',
+    '届いたたまごは、たまごタブで受け取ります',
     '育成枠と保管庫がいっぱいのときは届きません',
     'はじめての1個は少し育った状態で届きます',
   ];

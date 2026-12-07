@@ -166,6 +166,12 @@ revoke all on public.egg_grants from public, anon, authenticated;
 -- 付ける。テーブルには書けないので実害は無いが、番号を空回しされないようにしておく）。
 revoke all on sequence public.egg_grants_id_seq from public, anon, authenticated;
 
+-- 提供割合のページ（アプリ 1.4.0）がクライアントから読む表。0001 の RLS は「だれでも読める」
+-- （using (true)）だが、表そのものの読み取り権限は環境の既定値まかせだった。ここで明示する
+-- （何度流しても同じ。app_config は今のアプリも読んでいる。drop_tables を読むのは 1.4.0 から）。
+grant select on public.drop_tables to authenticated;
+grant select on public.app_config  to authenticated;
+
 comment on column public.eggs.acquired_source is
   '入手元: starter（最初の卵・補充）/ quest / stamp / welcome（最初の3個）/ premium（たまご便・ジェム交換）/ standard（旧）';
 

@@ -13,6 +13,7 @@ import 'package:moffy/core/observability/analytics_events.dart';
 import 'package:moffy/core/observability/observability_providers.dart';
 import 'package:moffy/core/sync/connectivity_provider.dart';
 import 'package:moffy/core/sync/finalize_models.dart';
+import 'package:moffy/core/theme/app_theme.dart';
 import 'package:moffy/features/eggs/data/egg_odds_repository.dart';
 import 'package:moffy/features/eggs/data/egg_repository.dart';
 import 'package:moffy/features/eggs/data/egg_supply_repository.dart';
@@ -53,6 +54,7 @@ void main() {
     VoidCallback? onOpenPaywall,
     VoidCallback? onOpenOdds,
     Size surface = const Size(390, 844),
+    ThemeData? theme,
   }) async {
     useSurface(tester, surface);
     await tester.pumpWidget(
@@ -67,6 +69,7 @@ void main() {
           if (analytics != null) analyticsProvider.overrideWithValue(analytics),
         ],
         child: MaterialApp(
+          theme: theme,
           home: Scaffold(
             body: GetEggSheet(
               onOpenPaywall: onOpenPaywall ?? () {},
@@ -465,6 +468,72 @@ void main() {
     });
   });
 
+  // アプリのテーマは ElevatedButton の最小幅を「横いっぱい」にしている（app_theme.dart）。
+  // 横並び（Row）の中のボタンは、幅を決め直していないと描かれず、押せない（1.3.0 までの
+  // クエストの「受け取る」がそうだった）。素の MaterialApp で描くテストでは気づけないので、
+  // ここだけアプリのテーマで描く。
+  group('アプリのテーマでもボタンが描かれる', () {
+    testWidgets('シートの「受け取る」「交換する」は、文字に合った幅で描かれて押せる', (tester) async {
+      final supply = _FakeSupply(
+        supplyStatus(
+          stamps: 3,
+          claimable: true,
+          premiumActive: true,
+          pending: 1,
+          gems: 160,
+        ),
+      );
+      await pumpSheet(
+        tester,
+        supply: supply,
+        clientPremium: true,
+        theme: AppTheme.light,
+      );
+
+      // スタンプ・たまご便・ジェムの3つ。
+      final buttons = find.byType(ElevatedButton);
+      expect(buttons, findsNWidgets(3));
+      final sheetWidth = tester.getSize(find.byType(GetEggSheet)).width;
+      for (var i = 0; i < 3; i++) {
+        final size = tester.getSize(buttons.at(i));
+        expect(size.width.isFinite, isTrue);
+        expect(size.width, lessThan(sheetWidth / 2));
+        expect(size.height, greaterThanOrEqualTo(44));
+      }
+
+      // 1つめ（スタンプ）を押すと、受け取りが呼ばれる。
+      await tester.tap(buttons.first);
+      await settle(tester);
+      expect(supply.stampClaims, 1);
+    });
+
+    testWidgets('横並びの中の SupplyActionButton（スタンプのカード・たまご便の案内で使う）',
+        (tester) async {
+      var pressed = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.light,
+          home: Scaffold(
+            body: Row(
+              children: [
+                const Expanded(child: Text('たまごが1個届いています')),
+                SupplyActionButton(label: '受け取る', onPressed: () => pressed++),
+              ],
+            ),
+          ),
+        ),
+      );
+
+      final button = find.widgetWithText(ElevatedButton, '受け取る');
+      final size = tester.getSize(button);
+      expect(size.width.isFinite, isTrue);
+      expect(size.width, lessThan(200));
+      expect(size.height, greaterThanOrEqualTo(44));
+      await tester.tap(button);
+      expect(pressed, 1);
+    });
+  });
+
   group('スタンプの丸', () {
     testWidgets('必要な数が多いときは、丸ではなく数字で出す（横にはみ出さない）', (tester) async {
       await tester.pumpWidget(
@@ -654,7 +723,7 @@ void main() {
 
       expect(find.text('プレミアムたまごが3日に1個届く'), findsOneWidget);
       expect(
-        find.text('SSR が出る確率 7.4%（スタンプのたまごの約7.6倍）'),
+        find.text('SSR が出る確率 7.4%（ふつうのたまごの約7.6倍）'),
         findsOneWidget,
       );
       expect(find.text('プレミアムたまごから生まれる Mofi の割合'), findsOneWidget);
@@ -665,6 +734,7 @@ void main() {
         expect(find.text(label), findsOneWidget);
       }
       expect(find.text('・受け取らずにためておけるのは5個まで'), findsOneWidget);
+      expect(find.text('・届いたたまごは、たまごタブで受け取ります'), findsOneWidget);
       expect(find.text('・育成枠と保管庫がいっぱいのときは届きません'), findsOneWidget);
       expect(find.text('・はじめての1個は少し育った状態で届きます'), findsOneWidget);
     });

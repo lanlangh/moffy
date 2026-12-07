@@ -68,6 +68,12 @@ begin
       v_fail := v_fail + 1;
     end if;
   end if;
+  -- 提供割合のページ（アプリ 1.4.0）が読む表は、ログイン中の人が読める。
+  if not has_table_privilege('authenticated', 'public.drop_tables', 'select')
+     or not has_table_privilege('authenticated', 'public.app_config', 'select') then
+    raise warning '[FAIL] 提供割合の表（drop_tables / app_config）をクライアントが読めない';
+    v_fail := v_fail + 1;
+  end if;
   if has_column_privilege('authenticated', 'public.profiles', 'egg_stamps', 'update')
      or has_column_privilege('authenticated', 'public.profiles', 'premium_egg_last_at', 'update')
      or has_column_privilege('authenticated', 'public.profiles', 'premium_first_egg_at', 'update')

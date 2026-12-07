@@ -1216,6 +1216,17 @@ begin
      or has_sequence_privilege('anon', 'public.egg_grants_id_seq', 'USAGE') then
     raise exception '[FAIL] egg_grants の通し番号にクライアントの権限が付いている';
   end if;
+  -- 提供割合のページが読む表は、ログイン中の人が読める（RLS も「だれでも読める」）。
+  if not has_table_privilege('authenticated', 'public.drop_tables', 'SELECT')
+     or not has_table_privilege('authenticated', 'public.app_config', 'SELECT') then
+    raise exception '[FAIL] 提供割合の表（drop_tables / app_config）をクライアントが読めない';
+  end if;
+  if not exists (select 1 from pg_policies
+                  where schemaname = 'public' and tablename = 'drop_tables' and cmd = 'SELECT')
+     or not exists (select 1 from pg_policies
+                     where schemaname = 'public' and tablename = 'app_config' and cmd = 'SELECT') then
+    raise exception '[FAIL] 提供割合の表に、読み取りのポリシーが無い';
+  end if;
   -- 新しい列はクライアントから書けない。
   if has_column_privilege('authenticated', 'public.profiles', 'egg_stamps', 'UPDATE')
      or has_column_privilege('authenticated', 'public.profiles', 'welcome_eggs_granted_at', 'UPDATE')

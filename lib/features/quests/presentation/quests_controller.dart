@@ -82,8 +82,10 @@ class QuestsController extends AsyncNotifier<QuestsState> {
   /// 報酬のたまごはサーバーが置く。読み直さないと、たまごタブを開いても新しいたまごが
   /// 出てこない。どちらの読み直しも失敗は自分の状態に入れるので、ここでは待つだけ。
   Future<void> _reloadRewardTargets() async {
-    await ref.read(eggsControllerProvider.notifier).refresh();
-    await ref.read(eggSupplyControllerProvider.notifier).refresh();
+    await Future.wait([
+      ref.read(eggsControllerProvider.notifier).refresh(),
+      ref.read(eggSupplyControllerProvider.notifier).refresh(),
+    ]);
   }
 }
 

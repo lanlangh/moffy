@@ -80,6 +80,13 @@ class SupabaseEggSupplyRepository implements EggSupplyRepository {
 /// モック実装（FORCE_MOCK・Web プレビュー・テスト）。
 ///
 /// 見本の状態: スタンプ 2/3、たまご便は加入中で1個受け取り待ち、ジェムは交換1回ぶん。
+///
+/// ⚠️ 見本は「加入中の人の見え方」を出す（プレビューでたまご便の受け取りを見られるように
+/// するため）。プレビューの利用者そのものは未加入（`isPremiumProvider` は false）なので、
+/// 本番の未加入の人の見え方とは違う: 本番ではサーバーが `not_premium` を返し、シートには
+/// 「プレミアムなら◯日に1個届きます」の行が出て、たまごタブの「届いています」は出ない
+/// （その出し分けは test/egg_supply_widgets_test.dart で確かめている）。
+/// 保管庫の上限も見本では無料の値のまま。「はじめての1個」は再現していない。
 /// 受け取り・交換は画面の上で動く（卵は [MockEggRepository] の見本に足す）。
 /// 本番と同じく、置き場所（空いている育成枠 → 保管庫）が無ければ `storage_full` を返す。
 class MockEggSupplyRepository implements EggSupplyRepository {

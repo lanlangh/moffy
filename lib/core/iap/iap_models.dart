@@ -216,7 +216,7 @@ class PremiumBenefits {
           kind: PremiumBenefitKind.premiumEgg,
           title: 'プレミアムたまごが${EggSupply.premiumEggIntervalDays}日に1個届く',
           description: 'SSR が出る確率 ${EggSupply.premiumSsrPercentLabel}%'
-              '（スタンプのたまごの約${EggSupply.premiumSsrRatioLabel}倍）',
+              '（ふつうのたまごの約${EggSupply.premiumSsrRatioLabel}倍）',
         ),
       // 保管枠の増加（freeStorageSlots → premiumStorageSlots）。
       const PremiumBenefit(

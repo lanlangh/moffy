@@ -332,6 +332,13 @@ begin
     raise warning '[§3-B FAIL] クライアントが egg_grants の通し番号を進められる';
     fail_count := fail_count + 1;
   end if;
+  -- 0020: 提供割合のページ（アプリ 1.4.0）が読む表は、ログイン中の人が読める
+  --   （読めないと、課金画面からつながる「提供割合」が出せない）。書けてはいけない。
+  if not has_table_privilege('authenticated', 'public.drop_tables'::regclass, 'SELECT')
+     or not has_table_privilege('authenticated', 'public.app_config'::regclass, 'SELECT') then
+    raise warning '[§3-B FAIL] 提供割合の表（drop_tables / app_config）をクライアントが読めない';
+    fail_count := fail_count + 1;
+  end if;
 
   if fail_count > 0 then
     raise exception '§3-B 列レベルGRANT検証 失敗（% 件）', fail_count;

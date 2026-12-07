@@ -174,7 +174,7 @@ void main() {
         EggSupply.premiumEggNotes.first,
         contains('${EggSupply.premiumEggMaxPending}個まで'),
       );
-      expect(EggSupply.premiumEggNotes, hasLength(3));
+      expect(EggSupply.premiumEggNotes, hasLength(4));
     });
   });
 
@@ -185,7 +185,8 @@ void main() {
 
     test('題名と説明に、定数の数字がそのまま入る', () {
       expect(benefit.title, 'プレミアムたまごが3日に1個届く');
-      expect(benefit.description, 'SSR が出る確率 7.4%（スタンプのたまごの約7.6倍）');
+      // 呼び方は提供割合のページ（「ふつうのたまご」の表）とそろえる。
+      expect(benefit.description, 'SSR が出る確率 7.4%（ふつうのたまごの約7.6倍）');
     });
 
     test('「レア以上確定」とは書かない（プレミアムたまごからもコモンは生まれる）', () {
