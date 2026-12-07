@@ -17,6 +17,8 @@
 --   9. 評価の失敗が同期を落とさない
 --  10. 進捗の値と達成判定が食い違わない
 --  11. 内部関数はクライアントから呼べない
+--  12. 受取期限 … 今期と1つ前の期間だけ。それより古い行は条件を満たしていても受け取れない
+--  13. 日本以外のタイムゾーンでも、期間・確定・受取期限がそろう
 -- ============================================================================
 
 \set ON_ERROR_STOP on
@@ -233,7 +235,16 @@ begin
   if v_streak <> 1 then
     raise exception '[FAIL] デイリーを2つ受け取ったら連続日数が増えた: %', v_streak;
   end if;
-  raise notice '=== 2-3. 同期で達成→受取→二重不可 / 連続日数は受取で動かない PASS ===';
+
+  -- 達成は取り消さない: あとから条件が偽になっても（ここでは連続日数を 0 に書き換える）、
+  -- 再同期で is_completed は true のまま。
+  update public.streaks set current_streak = 0 where user_id = u;
+  perform public.fn_sync_quests();
+  q := pg_temp.t_quest(u, 'daily_streak_keep');
+  if q.is_completed is not true or q.reward_granted is not true then
+    raise exception '[FAIL] 条件が偽になったら達成/受取済みが外れた: % / %', q.is_completed, q.reward_granted;
+  end if;
+  raise notice '=== 2-3. 同期で達成→受取→二重不可 / 連続日数は受取で動かない / 達成は取り消さない PASS ===';
 end $$;
 
 -- ----------------------------------------------------------------------------
@@ -580,6 +591,133 @@ begin
   delete from public.user_quests where quest_id = 't_broken';
   delete from public.quest_definitions where id = 't_broken';
   raise notice '=== 9. 評価の失敗が同期を落とさない PASS ===';
+end $$;
+
+-- ----------------------------------------------------------------------------
+-- 12. 受取期限: 今期と1つ前の期間だけ。それより古い行は、条件を満たしていても受け取れない
+--     （目標を下げた瞬間に、過去の週の行がさかのぼって払えるようになるのを防ぐ）
+-- ----------------------------------------------------------------------------
+do $$
+declare
+  u uuid := '00000000-0000-0000-0000-00000000b081';
+  w date := pg_temp.t_week();
+  d date := pg_temp.t_today();
+  c_points jsonb := '{"type":"points_earn","target":300}'::jsonb;
+  c_reduce jsonb := '{"type":"reduce_total","target":30}'::jsonb;
+  v_old_week uuid;
+  v_last_week uuid;
+  v_old_day uuid;
+  v_yesterday uuid;
+  r jsonb;
+  v_expired boolean;
+begin
+  perform pg_temp.t_user(u);
+
+  -- 2週前と先週の週クエスト行（過去に同期されて残っている行を再現する）。どちらも 300pt。
+  insert into public.user_quests(user_id, quest_id, kind, period_start)
+  values (u, 'weekly_points_1000', 'weekly', w - 14) returning id into v_old_week;
+  insert into public.user_quests(user_id, quest_id, kind, period_start)
+  values (u, 'weekly_points_1000', 'weekly', w - 7) returning id into v_last_week;
+  perform pg_temp.t_ledger(u, w - 15, 100);
+  perform pg_temp.t_ledger(u, w - 14, 100);
+  perform pg_temp.t_ledger(u, w - 13, 100);
+  perform pg_temp.t_ledger(u, w - 8, 100);
+  perform pg_temp.t_ledger(u, w - 7, 100);
+  perform pg_temp.t_ledger(u, w - 6, 100);
+  if not public.quest_condition_met(u, c_points, 'weekly', w - 14)
+     or not public.quest_condition_met(u, c_points, 'weekly', w - 7) then
+    raise exception '[FAIL] 前提: 過去2週とも 300pt の条件を満たしていない';
+  end if;
+
+  -- 2週前の行: 条件は満たしているが、期限切れ。
+  v_expired := false;
+  begin
+    perform public.fn_grant_quest_reward(v_old_week);
+  exception when others then
+    if sqlerrm like '%quest_expired%' then v_expired := true; else raise; end if;
+  end;
+  if not v_expired then
+    raise exception '[FAIL] 2週前の週クエストを受け取れた（過去の週がさかのぼって払える）';
+  end if;
+  if (select reward_granted from public.user_quests where id = v_old_week)
+     or (select count(*) from public.eggs where user_id = u) <> 0
+     or (select gem_balance from public.profiles where id = u) <> 0 then
+    raise exception '[FAIL] 期限切れなのに報酬が動いた';
+  end if;
+
+  -- 先週の行: 1つ前の期間なので受け取れる（週をまたいだ直後の受取を弾かない）。
+  r := public.fn_grant_quest_reward(v_last_week);
+  if (r ->> 'granted')::boolean is not true then
+    raise exception '[FAIL] 先週の週クエスト（猶予の範囲）を受け取れない: %', r;
+  end if;
+
+  -- デイリー: おととい period の行（利用日 = 3日前）は期限切れ。きのう period の行は受け取れる。
+  insert into public.usage_daily(
+    user_id, usage_date, total_minutes, per_app_minutes, source_mode,
+    is_finalized, is_anomaly, is_measured)
+  values (u, d - 3, 50, '{}'::jsonb, 'exact-minutes', true, false, true),
+         (u, d - 2, 50, '{}'::jsonb, 'exact-minutes', true, false, true);
+  insert into public.baselines(
+    user_id, baseline_date, raw_average_minutes, applied_minutes, sample_days, stage)
+  values (u, d - 3, null, 120, 0, 'confirmed'),
+         (u, d - 2, null, 120, 0, 'confirmed');
+  insert into public.user_quests(user_id, quest_id, kind, period_start)
+  values (u, 'daily_reduce_30', 'daily', d - 2) returning id into v_old_day;
+  insert into public.user_quests(user_id, quest_id, kind, period_start)
+  values (u, 'daily_reduce_30', 'daily', d - 1) returning id into v_yesterday;
+  if not public.quest_condition_met(u, c_reduce, 'daily', d - 2)
+     or not public.quest_condition_met(u, c_reduce, 'daily', d - 1) then
+    raise exception '[FAIL] 前提: 過去2日ぶんのデイリーが条件を満たしていない';
+  end if;
+
+  v_expired := false;
+  begin
+    perform public.fn_grant_quest_reward(v_old_day);
+  exception when others then
+    if sqlerrm like '%quest_expired%' then v_expired := true; else raise; end if;
+  end;
+  if not v_expired then
+    raise exception '[FAIL] おとといのデイリーを受け取れた';
+  end if;
+  r := public.fn_grant_quest_reward(v_yesterday);
+  if (r ->> 'granted')::boolean is not true or (r ->> 'points')::integer <> 50 then
+    raise exception '[FAIL] きのうのデイリー（猶予の範囲）を受け取れない: %', r;
+  end if;
+  raise notice '=== 12. 受取期限（今期と1つ前だけ）PASS ===';
+end $$;
+
+-- ----------------------------------------------------------------------------
+-- 13. 日本以外のタイムゾーン: 期間・確定・受取期限がすべて本人のタイムゾーンでそろう
+-- ----------------------------------------------------------------------------
+do $$
+declare
+  u uuid := '00000000-0000-0000-0000-00000000b091';
+  v_today date := (now() at time zone 'UTC')::date;
+  r jsonb;
+  q public.user_quests;
+begin
+  perform pg_temp.t_user(u);
+  update public.profiles set timezone = 'UTC' where id = u;
+  perform public.fn_set_usual_minutes(120);
+
+  r := public.fn_submit_and_finalize_day(v_today - 1, 50, '{"com.x":50}'::jsonb, 'exact-minutes', true);
+  if (r ->> 'finalized')::boolean is not true or r ->> 'band' <> 'great' then
+    raise exception '[FAIL] 前提: UTC のユーザーの前日が確定できていない: %', r;
+  end if;
+  r := public.fn_sync_quests();
+  if (r ->> 'daily_period')::date <> v_today then
+    raise exception '[FAIL] UTC のユーザーのデイリー period が本人の今日でない: %', r;
+  end if;
+  select * into q from public.user_quests
+   where user_id = u and quest_id = 'daily_reduce_30' and period_start = v_today;
+  if q.is_completed is not true or q.progress is distinct from '{"value":70}'::jsonb then
+    raise exception '[FAIL] UTC のユーザーで、同期しても達成にならない: % / %', q.is_completed, q.progress;
+  end if;
+  r := public.fn_grant_quest_reward(q.id);
+  if (r ->> 'granted')::boolean is not true then
+    raise exception '[FAIL] UTC のユーザーが今期のデイリーを受け取れない: %', r;
+  end if;
+  raise notice '=== 13. 日本以外のタイムゾーン PASS ===';
 end $$;
 
 -- ----------------------------------------------------------------------------

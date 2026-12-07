@@ -65,6 +65,13 @@ jobs:
       - name: psql version
         run: psql --version
 
+      # 0019 は tools/db/gen_migration_0019.py が既存関数を機械抽出して作る。
+      # SQL を手で直してスクリプトとずれると、次に再生成したとき修正が黙って消える。
+      - name: Generated migration is in sync (0019)
+        run: |
+          python3 tools/db/gen_migration_0019.py
+          git diff --exit-code -- supabase/migrations/0019_quest_claimable.sql
+
       - name: Bootstrap (Supabase 相当の土台 / ローカル専用)
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/local_auth_stub.sql
 
@@ -75,6 +82,11 @@ jobs:
             echo "=== $f ==="
             psql -v ON_ERROR_STOP=1 -q -f "$f"
           done
+
+      # 本番の適用ワークフローが同じトランザクションの中で流す検査（読むだけ）。
+      # 正しく当たった DB で通ることを、PR の段階で確かめておく。
+      - name: Verify script passes (supabase/verify/0019_applied.sql)
+        run: psql -v ON_ERROR_STOP=1 -f supabase/verify/0019_applied.sql
 
       - name: Permission grid (permission_check.sql)
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/permission_check.sql

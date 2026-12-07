@@ -16,7 +16,8 @@
 --   関数   fn_sync_quests        … 今期の達成判定と進捗をサーバーが書く（0005 版を抽出して追記）
 --          quest_condition_met   … 利用日ベースの条件を「受け取った日」基準へ（0018 版を抽出して置換）
 --          fn_grant_quest_reward … 報酬卵は空き育成枠→保管庫。置けなければ失敗にする /
---                                  デイリー受取で連続日数を +1 する旧仕様を外す（0005 版を抽出して置換）
+--                                  デイリー受取で連続日数を +1 する旧仕様を外す /
+--                                  受取期限（今期と1つ前の期間だけ）を足す（0005 版を抽出して置換）
 --          quest_progress_value  … 進捗バー用の値（新設・内部専用）
 --          fn_place_new_egg      … 卵の置き場所を決めて作る（新設・内部専用。本体 0020 でも使う）
 --
@@ -30,8 +31,12 @@
 --     progress / is_completed が書かれる（過去の期間の行は触らない）。
 --   * 残高・ジェム・卵は、ユーザーが「受け取る」を押すまで動かない。
 --   * 公開中のアプリ（1.3.0）はそのまま動く: 関数の引数・戻り値の形は変えていない。
---     題名と説明は DB から読むので、新しい文言がそのまま出る。満杯で受け取れないときは
---     既存の「受け取りに失敗しました」が出る（保管庫を空ければ受け取れる）。
+--     題名と説明は DB から読むので、新しい文言がそのまま出る。
+--   * 1.3.0 のままでは直せない見た目（次のアプリ更新で直す）:
+--       - 育成枠3つと保管庫がすべて満杯で受け取れないとき、理由が出ず、既存の
+--         「受け取りに失敗しました」になる（保管庫を空ければ受け取れる）。
+--       - 「連続をキープ」が未達のとき「今日まだ」と出る（実際は昨日の結果で決まっている）。
+--       - 報酬卵が育成枠に入っても、たまご・ホームの表示は次に読み込むまで変わらない。
 --
 -- 守れる範囲（0015 / 0018 と同じ前提）:
 --   利用時間は端末からの申告なので、細工した端末は ◎ を作れる。ここでいう「サーバーが
@@ -577,6 +582,8 @@ declare
   v_idem        text;
   v_rowcount    integer := 0;
   v_new_egg     uuid;          -- ★0019
+  v_tz          text;          -- ★0019
+  v_today       date;          -- ★0019
 begin
   if v_uid is null then
     raise exception 'unauthorized' using errcode = '28000';
@@ -596,6 +603,24 @@ begin
     -- 既付与 (冪等)。
     return jsonb_build_object('granted', false, 'reason', 'already_granted',
                               'quest_id', v_quest_def);
+  end if;
+
+  -- ★0019: 受取期限。**今期と、1つ前の期間**の行だけ受け取れる。
+  --   付与はその時点の quest_definitions.condition で再判定する。期限が無いと、
+  --   目標を下げた瞬間（今週1000pt → 300pt など）に**過去の週の行すべて**が
+  --   さかのぼって達成になり、行の id を直接指定すれば何週ぶんでも受け取れてしまう
+  --   （公式アプリは今期の行しか受け取らないので、細工した呼び出しだけが通る）。
+  --   1つ前の期間を残すのは、日付や週をまたいだ直後に、開いたままの画面から
+  --   受け取る人を弾かないため。期間 D の行は利用日 D-1、期間 D+1 の行は利用日 D を
+  --   見るので、猶予を残しても同じ結果で二重に払うことは無い。
+  --   日付の基準は fn_sync_quests と同じ（サーバー時刻 + 登録タイムゾーン）。
+  select coalesce(timezone, 'Asia/Tokyo') into v_tz
+    from public.profiles where id = v_uid;
+  v_today := (now() at time zone coalesce(v_tz, 'Asia/Tokyo'))::date;
+  if (v_kind = 'daily' and v_period < v_today - 1)
+     or (v_kind = 'weekly'
+         and v_period < date_trunc('week', v_today)::date - 7) then
+    raise exception 'quest_expired' using errcode = '22023';
   end if;
 
   -- 定義取得 (condition と reward)。

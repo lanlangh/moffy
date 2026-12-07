@@ -25,6 +25,9 @@ name: DB Apply 0019 (quests claimable)
 # ⚠️ `gh workflow run` は送った瞬間に始まり、拒否しても止まらない（ORG_STATE 教訓1）。
 #   誤起動を防ぐため、入力 confirm に "apply-0019" と打たないと何もせず終わる。
 #
+# 検査（supabase/verify/0019_applied.sql）は適用と同じトランザクションの中で走る。
+#   落ちれば適用ごとロールバックされ、本番は適用前のまま残る。
+#
 # 冪等: update は同じ値への上書き / create or replace / revoke・grant は再実行安全。
 #       ops のスナップショットは if not exists なので初回（適用前）の値が残る。
 # 接続は Secret SUPABASE_DB_URL。前提: 0001〜0018 は適用済み（0017 は不要）。手動実行のみ。
@@ -116,7 +119,16 @@ jobs:
                  where id in ('daily_reduce_30','daily_streak_keep','weekly_hatch_3','weekly_points_1000')) <> 4 then
               raise exception '適用中止: 上書き対象のクエスト定義が4つ揃っていない。';
             end if;
-            raise notice '=== 前提ゲート PASS（0005/0010/0015/0018 適用済み・定義4つあり）===';
+            -- 初回の適用（まだ「受け取った日」基準になっていない）なのに、受け取られた報酬がある。
+            --   旧基準では行 U が利用日 U を見ていた。新基準では行 U+1 が利用日 U を見るので、
+            --   旧基準で払われた日が、新基準でもう一度払える。公式アプリからは受け取れなかった
+            --   はず（PostHog で 0 件）なので、あれば直接の呼び出し＝調べてから当てる。
+            --   再実行（既に 0019 適用済み）では、適用後の正規の受取があるので見ない。
+            if v_src not like '%v_usage_lo%'
+               and (select count(*) from public.user_quests where reward_granted) > 0 then
+              raise exception '適用中止: 0019 の前に受け取られたクエスト報酬がある（想定は 0 件）。内容を確認してから適用すること。';
+            end if;
+            raise notice '=== 前提ゲート PASS（0005/0010/0015/0018 適用済み・定義4つあり・事前の受取 0 件）===';
           end $$;
           SQL
 
@@ -155,7 +167,10 @@ jobs:
       #   * quest_definitions の旧値 … ロールバック③
       # lock_timeout: 関数の置換と4行の update だけなので待ちはほぼ無いが、取得待ちは 5 秒で
       #   諦めて全体をロールバックする（本番の通常操作を巻き込まない）。
-      - name: Apply 0019 (single transaction)
+      # 検査（supabase/verify/0019_applied.sql・読むだけ）を**同じトランザクションの最後**に流す。
+      #   検査が落ちれば適用ごとロールバックされる＝「ワークフローは赤いのに本番には
+      #   反映済み」という紛らわしい状態を作らない。
+      - name: Apply 0019 + verify (single transaction)
         env:
           DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
@@ -173,7 +188,8 @@ jobs:
                   select id, kind, title, description, condition, reward, is_active, now() as taken_at \
                     from public.quest_definitions; \
                 revoke all on all tables in schema ops from public, anon, authenticated;" \
-            -f supabase/migrations/0019_quest_claimable.sql
+            -f supabase/migrations/0019_quest_claimable.sql \
+            -f supabase/verify/0019_applied.sql
 
       # --- 前後比較（異常判定ではなく、人間が見る材料） ------------------------------
       # ⚠️ ここを exit 1 にしてはいけない。適用は既に COMMIT 済み。落としても何も戻らない。
@@ -201,118 +217,17 @@ jobs:
             fi
           done
 
-      # ⚠️ 必ず「失敗したら落ちる」形にすること（単なる select は false でも緑になる）。
-      - name: Verify (関数・権限・定義の検査)
+      # --- 適用後の確認（COMMIT 済み。ここは見るだけ） -----------------------------
+      # 合否の検査は Apply の同じトランザクションの中で済んでいる（落ちていればここへ来ない）。
+      # ここでは、反映された値を人間が読めるように出すだけ。失敗させない。
+      - name: Show result (見るだけ)
         env:
           DB_URL: ${{ secrets.SUPABASE_DB_URL }}
         run: |
-          psql "$DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
-          do $$
-          declare
-            v_fail int := 0;
-            v_src  text;
-            d      record;
-          begin
-            -- ============ quest_condition_met（受け取った日基準） ============
-            v_src := coalesce((select prosrc from pg_proc
-                                where oid = to_regprocedure('public.quest_condition_met(uuid, jsonb, public.quest_kind, date)')), '');
-            if v_src not like '%v_usage_lo%' or v_src like '%usage_date = p_period%'
-               or v_src like '%last_progress_date = p_period%' then
-              raise warning '[FAIL] quest_condition_met が「受け取った日」基準になっていない';
-              v_fail := v_fail + 1;
-            end if;
-            if v_src not like '%v_measured is not true%' then
-              raise warning '[FAIL] quest_condition_met から 0018 の is_measured 判定が消えた';
-              v_fail := v_fail + 1;
-            end if;
-            if has_function_privilege('authenticated','public.quest_condition_met(uuid, jsonb, public.quest_kind, date)','execute') then
-              raise warning '[FAIL] authenticated が quest_condition_met を直接実行できる';
-              v_fail := v_fail + 1;
-            end if;
-
-            -- ============ fn_sync_quests（達成判定と進捗を書く） ============
-            v_src := coalesce((select prosrc from pg_proc where oid = to_regprocedure('public.fn_sync_quests()')), '');
-            if v_src not like '%quest_progress_value%' or v_src not like '%quest_condition_met%' then
-              raise warning '[FAIL] fn_sync_quests が今期の評価をしていない（受取ボタンが出ないまま）';
-              v_fail := v_fail + 1;
-            end if;
-            if not has_function_privilege('authenticated','public.fn_sync_quests()','execute')
-               or has_function_privilege('anon','public.fn_sync_quests()','execute') then
-              raise warning '[FAIL] fn_sync_quests の権限が authenticated=可 / anon=不可 でない（クエスト画面が死ぬ）';
-              v_fail := v_fail + 1;
-            end if;
-
-            -- ============ fn_grant_quest_reward（卵の置き場所 / 連続日数） ============
-            v_src := coalesce((select prosrc from pg_proc where oid = to_regprocedure('public.fn_grant_quest_reward(uuid)')), '');
-            if v_src not like '%fn_place_new_egg%' or v_src not like '%storage_full%' then
-              raise warning '[FAIL] fn_grant_quest_reward が卵の置き場所を決めていない（満杯で卵が黙って消える）';
-              v_fail := v_fail + 1;
-            end if;
-            if v_src like '%v_streak_cur%' or v_src like '%longest_streak%' then
-              raise warning '[FAIL] fn_grant_quest_reward に「受取で連続日数を +1」が残っている';
-              v_fail := v_fail + 1;
-            end if;
-            if v_src not like '%quest_not_completed%' or v_src not like '%already_granted%' then
-              raise warning '[FAIL] fn_grant_quest_reward から 0005 の再判定 / 冪等が消えた';
-              v_fail := v_fail + 1;
-            end if;
-            if not has_function_privilege('authenticated','public.fn_grant_quest_reward(uuid)','execute')
-               or has_function_privilege('anon','public.fn_grant_quest_reward(uuid)','execute') then
-              raise warning '[FAIL] fn_grant_quest_reward の権限が authenticated=可 / anon=不可 でない';
-              v_fail := v_fail + 1;
-            end if;
-
-            -- ============ 内部ヘルパ（新設）: 存在し、クライアントから呼べない ============
-            if to_regprocedure('public.fn_place_new_egg(uuid, public.egg_rarity, text, integer)') is null then
-              raise warning '[FAIL] fn_place_new_egg が無い';
-              v_fail := v_fail + 1;
-            elsif has_function_privilege('authenticated','public.fn_place_new_egg(uuid, public.egg_rarity, text, integer)','execute')
-               or has_function_privilege('anon','public.fn_place_new_egg(uuid, public.egg_rarity, text, integer)','execute') then
-              raise warning '[FAIL] クライアントが fn_place_new_egg を実行できる（卵を無限に作れる）';
-              v_fail := v_fail + 1;
-            end if;
-            if to_regprocedure('public.quest_progress_value(uuid, jsonb, public.quest_kind, date)') is null then
-              raise warning '[FAIL] quest_progress_value が無い';
-              v_fail := v_fail + 1;
-            elsif has_function_privilege('authenticated','public.quest_progress_value(uuid, jsonb, public.quest_kind, date)','execute')
-               or has_function_privilege('anon','public.quest_progress_value(uuid, jsonb, public.quest_kind, date)','execute') then
-              raise warning '[FAIL] クライアントが quest_progress_value を実行できる';
-              v_fail := v_fail + 1;
-            end if;
-
-            -- ============ 定義の値 ============
-            select * into d from public.quest_definitions where id = 'weekly_points_1000';
-            if d.condition is distinct from '{"type":"points_earn","target":300}'::jsonb or d.title <> '今週300pt' then
-              raise warning '[FAIL] weekly_points_1000 が 今週300pt になっていない: % / %', d.title, d.condition;
-              v_fail := v_fail + 1;
-            end if;
-            select * into d from public.quest_definitions where id = 'weekly_hatch_3';
-            if d.condition is distinct from '{"type":"hatch_count","target":1}'::jsonb or d.title <> '今週1個孵そう' then
-              raise warning '[FAIL] weekly_hatch_3 が 今週1個孵そう になっていない: % / %', d.title, d.condition;
-              v_fail := v_fail + 1;
-            end if;
-            if (select title from public.quest_definitions where id = 'daily_reduce_30') <> 'ふだんより30分少なく'
-               or (select title from public.quest_definitions where id = 'daily_streak_keep') <> '連続をキープ' then
-              raise warning '[FAIL] デイリー2本の文言が更新されていない';
-              v_fail := v_fail + 1;
-            end if;
-
-            -- ============ 戻すための材料が残っていること ============
-            if coalesce((select count(*) from ops.snap_0019_functions), 0) < 3 then
-              raise warning '[FAIL] ops.snap_0019_functions に関数3本の定義が無い（ロールバックの材料が無い）';
-              v_fail := v_fail + 1;
-            end if;
-            if coalesce((select count(*) from ops.snap_0019_quest_definitions), 0) < 4 then
-              raise warning '[FAIL] ops.snap_0019_quest_definitions に旧定義が無い';
-              v_fail := v_fail + 1;
-            end if;
-
-            if v_fail > 0 then
-              raise exception '0019 DB適用の検証 失敗（% 件）', v_fail;
-            end if;
-            raise notice '=== 0019 DB適用の検証 PASS ===';
-          end $$;
-          SQL
+          echo "### クエスト定義（適用後）"
+          psql "$DB_URL" -c "select id, kind, title, condition, reward, is_active from public.quest_definitions order by id;" || true
+          echo "### 戻すための材料（件数。個人データは含まない）"
+          psql "$DB_URL" -c "select (select count(*) from ops.snap_0019_functions) as functions, (select count(*) from ops.snap_0019_quest_definitions) as definitions;" || true
 
       - name: Next steps
         run: |
