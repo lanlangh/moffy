@@ -175,6 +175,7 @@ where n.nspname = 'public'
     'fn_spend_currency','fn_delete_account','fn_claim_warmup',
     'fn_purge_deleted_accounts',
     'fn_apply_growth','quest_condition_met',
+    'fn_place_new_egg','quest_progress_value',
     'cfg','cfg_int','cfg_num','streak_multiplier')
 order by p.proname;
 ```
@@ -196,6 +197,8 @@ order by p.proname;
 | `fn_purge_deleted_accounts` (バッチ専用 / F-03) | **false** | false | **true** |
 | `fn_apply_growth` (内部専用) | **false** | false | **true** |
 | `quest_condition_met` (内部専用 / C-1) | **false** | false | **true** |
+| `fn_place_new_egg` (内部専用 / 0019・卵の置き場所。呼べると卵を無限に作れる) | **false** | false | **true** |
+| `quest_progress_value` (内部専用 / 0019・進捗バーの値) | **false** | false | **true** |
 | `cfg` / `cfg_int` / `cfg_num` (内部専用) | **false** | false | true |
 | `streak_multiplier` (内部専用) | **false** | false | true |
 

@@ -1,0 +1,238 @@
+name: DB Apply 0019 (quests claimable)
+
+# 0019（クエストを受け取れるようにする）をライブ DB(moffy-prod)へ **1トランザクションで** 適用する。
+#
+#   データ quest_definitions（4行の title / description / condition。id と reward は不変）
+#          今週1000pt → 今週300pt / 今週3個孵そう → 今週1個孵そう / デイリー2本の文言
+#   関数   fn_sync_quests（今期の達成判定と進捗を書く）/ quest_condition_met（利用日ベースの
+#          条件を「受け取った日」基準へ）/ fn_grant_quest_reward（報酬卵は空き育成枠→保管庫・
+#          置けなければ失敗 / デイリー受取で連続日数を +1 する旧仕様を外す）/
+#          quest_progress_value・fn_place_new_egg（新設・内部専用）
+#
+# ⚠️ アプリの更新は要らない。公開中の 1.3.0 は関数の引数・戻り値の形が同じなのでそのまま動き、
+#   適用した直後から、クエストを開いた人に受取ボタンが出る（題名と説明は DB から読む）。
+#   残高・ジェム・卵は、本人が「受け取る」を押すまで動かない。
+#
+# ⚠️ 取り消しにくい変更: 関数3本の全文置換と quest_definitions 4行の上書き。
+#   適用前の定義と値は ops スキーマへ保存する（ロールバック手順は 0019 のヘッダ ①〜④。
+#   ops.snap_0019_functions の def を流せば関数は戻る。grant/revoke だけは手で再掲）。
+#   残高・卵は DB 内に複製しない（個人に紐づくデータを退会後まで残さない。0019 は
+#   それらを書かないので、比較は runner の中だけで足りる）。
+#
+# ⚠️ main からだけ実行できる（Guard ステップ）。workflow_dispatch はブランチを選べるため、
+#   レビュー前のブランチの SQL を本番へ流せてしまうのを防ぐ。PR をマージしてから実行する。
+#
+# ⚠️ `gh workflow run` は送った瞬間に始まり、拒否しても止まらない（ORG_STATE 教訓1）。
+#   誤起動を防ぐため、入力 confirm に "apply-0019" と打たないと何もせず終わる。
+#
+# 検査（supabase/verify/0019_applied.sql）は適用と同じトランザクションの中で走る。
+#   落ちれば適用ごとロールバックされ、本番は適用前のまま残る。
+#
+# 冪等: update は同じ値への上書き / create or replace / revoke・grant は再実行安全。
+#       ops のスナップショットは if not exists なので初回（適用前）の値が残る。
+# 接続は Secret SUPABASE_DB_URL。前提: 0001〜0018 は適用済み（0017 は不要）。手動実行のみ。
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: '本番 DB に 0019 を適用します。意思確認として apply-0019 と入力'
+        required: true
+        type: string
+
+# GITHUB_TOKEN は読み取りだけ（このワークフローはリポジトリに何も書かない）。
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    # 本番 DB を書く job は GitHub Environment「production」に紐づける（db-apply-0018 と同じ）。
+    environment: production
+    steps:
+      - name: Guard (main 以外からは実行しない)
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::このワークフローは main からだけ実行できます（選ばれた ref: $GITHUB_REF）。PR をマージしてから、Branch に main を選んで実行してください。"
+            exit 1
+          fi
+          echo "ref OK: $GITHUB_REF"
+
+      - name: Confirm (誤起動ガード)
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "apply-0019" ]; then
+            echo "::error::confirm が apply-0019 ではありません（入力: '$CONFIRM'）。何もせず終了します。"
+            exit 1
+          fi
+          echo "confirm OK"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check secret present
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$DB_URL" ]; then
+            echo "::error::SUPABASE_DB_URL secret が未設定です。"
+            exit 1
+          fi
+          psql --version
+
+      # --- 前提の確認 -----------------------------------------------------------
+      # 0019 は 0018 の quest_condition_met と 0005 の fn_sync_quests / fn_grant_quest_reward を
+      # **全文置換**する。土台が古い DB に当てると、置換で以前の修正が巻き戻った状態になる。
+      - name: Gate (前提マイグレーションの確認)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          do $$
+          declare
+            v_src text;
+          begin
+            -- 0018: quest_condition_met が is_measured を見ていること。
+            --   再実行（既に 0019 適用済み）でも同じ文字列が残るので通る。
+            v_src := coalesce((select prosrc from pg_proc
+                                where oid = to_regprocedure('public.quest_condition_met(uuid, jsonb, public.quest_kind, date)')), '');
+            if v_src not like '%v_measured is not true%' then
+              raise exception '適用中止: 0018 が未適用（quest_condition_met が is_measured を見ていない）。先に db-apply-0018 を実行すること。';
+            end if;
+            -- 0005: 置換する入口が存在すること。
+            if to_regprocedure('public.fn_sync_quests()') is null
+               or to_regprocedure('public.fn_grant_quest_reward(uuid)') is null
+               or to_regprocedure('public.fn_evaluate_quest(uuid)') is null then
+              raise exception '適用中止: fn_sync_quests / fn_grant_quest_reward / fn_evaluate_quest のどれかが無い。';
+            end if;
+            -- 0015: hatch_count が数える列。
+            if not exists (select 1 from information_schema.columns
+                            where table_schema='public' and table_name='eggs' and column_name='hatched_at') then
+              raise exception '適用中止: 0015 が未適用（eggs.hatched_at が無い）。';
+            end if;
+            -- 0010: 保管上限のトリガー（fn_place_new_egg は「満杯なら INSERT が捨てられる」前提）。
+            if not exists (select 1 from pg_trigger where tgname = 'trg_eggs_enforce_storage_cap' and not tgisinternal) then
+              raise exception '適用中止: 0010 が未適用（保管上限のトリガーが無い）。';
+            end if;
+            -- 上書きする定義が4つとも存在すること（無い id への update は黙って 0 行になる）。
+            if (select count(*) from public.quest_definitions
+                 where id in ('daily_reduce_30','daily_streak_keep','weekly_hatch_3','weekly_points_1000')) <> 4 then
+              raise exception '適用中止: 上書き対象のクエスト定義が4つ揃っていない。';
+            end if;
+            -- 初回の適用（まだ「受け取った日」基準になっていない）なのに、受け取られた報酬がある。
+            --   旧基準では行 U が利用日 U を見ていた。新基準では行 U+1 が利用日 U を見るので、
+            --   旧基準で払われた日が、新基準でもう一度払える。公式アプリからは受け取れなかった
+            --   はず（PostHog で 0 件）なので、あれば直接の呼び出し＝調べてから当てる。
+            --   再実行（既に 0019 適用済み）では、適用後の正規の受取があるので見ない。
+            if v_src not like '%v_usage_lo%'
+               and (select count(*) from public.user_quests where reward_granted) > 0 then
+              raise exception '適用中止: 0019 の前に受け取られたクエスト報酬がある（想定は 0 件）。内容を確認してから適用すること。';
+            end if;
+            raise notice '=== 前提ゲート PASS（0005/0010/0015/0018 適用済み・定義4つあり・事前の受取 0 件）===';
+          end $$;
+          SQL
+
+      # --- 適用前の可視化（PUBLIC リポジトリ。ID・残高は出さない） ----------------------
+      - name: Inspect before apply (失敗させない)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          echo "### クエスト定義の現在値（マスタ。個人データではない）"
+          psql "$DB_URL" -c "select id, kind, title, condition, reward, is_active from public.quest_definitions order by id;" || true
+          echo "### 今期のクエスト行（件数だけ）"
+          psql "$DB_URL" -c "select quest_id, count(*) as rows, count(*) filter (where is_completed) as completed, count(*) filter (where reward_granted) as granted from public.user_quests where period_start >= (now() at time zone 'Asia/Tokyo')::date - 7 group by 1 order by 1;" || true
+          echo "### これまでに受け取られた報酬の数（0019 の前は 0 のはず）"
+          psql "$DB_URL" -c "select count(*) as granted_all_time from public.user_quests where reward_granted;" || true
+
+      # 残高・卵は「本人が受け取るまで動かさない」ことが 0019 の約束。適用の前後で突き合わせる。
+      - name: Snapshot BEFORE (runner ローカルのみ / 公開しない)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DB_URL" -At -F '|' \
+            -c "select id, point_balance, pooled_points, gem_balance from public.profiles order by id;" \
+            > /tmp/balances_before.txt
+          psql "$DB_URL" -At -F '|' \
+            -c "select id, growth_points, location, slot_index, is_active from public.eggs order by id;" \
+            > /tmp/eggs_before.txt
+          psql "$DB_URL" -At -F '|' \
+            -c "select user_id, current_streak, longest_streak, last_progress_date from public.streaks order by user_id;" \
+            > /tmp/streaks_before.txt
+          echo "### 取得できた行数だけを出す（ID・残高は公開ログに出さない）"
+          wc -l /tmp/balances_before.txt /tmp/eggs_before.txt /tmp/streaks_before.txt
+
+      # --- 本体: 1トランザクションで適用 -------------------------------------------
+      # 先に DB の中（ops スキーマ）へ「戻すための材料」を残す（個人データは含めない）:
+      #   * 置換する関数3本の定義（pg_get_functiondef）… ロールバック①
+      #   * quest_definitions の旧値 … ロールバック③
+      # lock_timeout: 関数の置換と4行の update だけなので待ちはほぼ無いが、取得待ちは 5 秒で
+      #   諦めて全体をロールバックする（本番の通常操作を巻き込まない）。
+      # 検査（supabase/verify/0019_applied.sql・読むだけ）を**同じトランザクションの最後**に流す。
+      #   検査が落ちれば適用ごとロールバックされる＝「ワークフローは赤いのに本番には
+      #   反映済み」という紛らわしい状態を作らない。
+      - name: Apply 0019 + verify (single transaction)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DB_URL" -v ON_ERROR_STOP=1 --single-transaction \
+            -c "set lock_timeout = '5s'; set statement_timeout = '180s';" \
+            -c "create schema if not exists ops; \
+                revoke all on schema ops from public, anon, authenticated; \
+                create table if not exists ops.snap_0019_functions as \
+                  select p.proname, pg_get_function_identity_arguments(p.oid) as args, \
+                         pg_get_functiondef(p.oid) as def, now() as taken_at \
+                    from pg_proc p join pg_namespace n on n.oid = p.pronamespace \
+                   where n.nspname = 'public' \
+                     and p.proname in ('fn_sync_quests','quest_condition_met','fn_grant_quest_reward'); \
+                create table if not exists ops.snap_0019_quest_definitions as \
+                  select id, kind, title, description, condition, reward, is_active, now() as taken_at \
+                    from public.quest_definitions; \
+                revoke all on all tables in schema ops from public, anon, authenticated;" \
+            -f supabase/migrations/0019_quest_claimable.sql \
+            -f supabase/verify/0019_applied.sql
+
+      # --- 前後比較（異常判定ではなく、人間が見る材料） ------------------------------
+      # ⚠️ ここを exit 1 にしてはいけない。適用は既に COMMIT 済み。落としても何も戻らない。
+      #    公開中は、適用中に走った実ユーザーの通常操作だけで差分が出る＝偽陽性が常態。
+      - name: Compare balances, eggs and streaks (warning only)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DB_URL" -At -F '|' \
+            -c "select id, point_balance, pooled_points, gem_balance from public.profiles order by id;" \
+            > /tmp/balances_after.txt
+          psql "$DB_URL" -At -F '|' \
+            -c "select id, growth_points, location, slot_index, is_active from public.eggs order by id;" \
+            > /tmp/eggs_after.txt
+          psql "$DB_URL" -At -F '|' \
+            -c "select user_id, current_streak, longest_streak, last_progress_date from public.streaks order by user_id;" \
+            > /tmp/streaks_after.txt
+          for pair in balances eggs streaks; do
+            if diff -u /tmp/${pair}_before.txt /tmp/${pair}_after.txt > /tmp/${pair}_diff.txt; then
+              echo "=== $pair は1行も動いていない ==="
+            else
+              echo "::warning::$pair に差分がある。0019 はこれらを1つも書かないので、通常は適用中の実ユーザー操作（日次確定 / 孵化 / クエスト受取 / 新規サインイン）による正当な変化。"
+              echo "差分の行数（内容は PUBLIC リポジトリのログに出さない）:"
+              wc -l < /tmp/${pair}_diff.txt
+            fi
+          done
+
+      # --- 適用後の確認（COMMIT 済み。ここは見るだけ） -----------------------------
+      # 合否の検査は Apply の同じトランザクションの中で済んでいる（落ちていればここへ来ない）。
+      # ここでは、反映された値を人間が読めるように出すだけ。失敗させない。
+      - name: Show result (見るだけ)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          echo "### クエスト定義（適用後）"
+          psql "$DB_URL" -c "select id, kind, title, condition, reward, is_active from public.quest_definitions order by id;" || true
+          echo "### 戻すための材料（件数。個人データは含まない）"
+          psql "$DB_URL" -c "select (select count(*) from ops.snap_0019_functions) as functions, (select count(*) from ops.snap_0019_quest_definitions) as definitions;" || true
+
+      - name: Next steps
+        run: |
+          echo "✅ 0019 を適用しました。次にやること:"
+          echo "  1. 「DB Permission Check」を実行して権限グリッド全体を再確認する（0019 の期待値に更新済み）"
+          echo "  2. アプリ（1.3.0）のクエスト画面で、進捗バーと「受け取る」が出ることを実機で見る"
+          echo "  3. 数日後に PostHog の quest_claimed（これまで 0 件）が出はじめるかを見る"
+          echo "  4. ロールバックが要らないと分かったら ops.snap_0019_functions / snap_0019_quest_definitions を drop する（個人データは含まない）"
