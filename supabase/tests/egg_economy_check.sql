@@ -1165,8 +1165,8 @@ begin
     raise exception '[FAIL] 移し戻しで premium_since が数え直されていない';
   end if;
   --   たまご便は、戻ってきた時刻から数える（離れていたあいだのぶんは無い。はじめての1個は別）。
-  if (public.fn_premium_egg_state(u) ->> 'pending')::integer
-       - case when (public.fn_premium_egg_state(u) ->> 'first_pending')::boolean then 1 else 0 end <> 0 then
+  --   （due = 時計でたまったぶん。pending はそれに「はじめての1個」を足した数）
+  if (public.fn_premium_egg_state(u) ->> 'due')::integer <> 0 then
     raise exception '[FAIL] 移し戻しの直後に、離れていたあいだのたまご便がたまっている: %',
       public.fn_premium_egg_state(u);
   end if;
