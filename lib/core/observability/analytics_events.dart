@@ -82,6 +82,35 @@ abstract final class AnalyticsEvents {
   /// クエスト報酬を受け取った（継続のフック / S12）。
   static const questClaimed = 'quest_claimed';
 
+  // --- たまごの入手（1.4.0 / docs/design/EGG_ECONOMY_DESIGN.md） ---
+
+  /// たまごを手に入れた（入口別）。
+  /// プロパティ: [AnalyticsProps.eggSource]（stamp / premium / gem / welcome / quest）と
+  /// [AnalyticsProps.count]（今回の個数）。レア度は載せない（白い卵のあいだは隠しているため）。
+  static const eggAcquired = 'egg_acquired';
+
+  /// 「たまごを手に入れる」シートを開いた。
+  /// プロパティ: [AnalyticsProps.source]（slot / button / empty_state）。
+  static const eggSupplySheetOpened = 'egg_supply_sheet_opened';
+
+  /// 「たまごを手に入れる」シートの行を押した。
+  /// プロパティ: [AnalyticsProps.row]（storage / stamp / premium_claim / premium_upsell /
+  /// gem / odds）。
+  static const eggSupplyRowTapped = 'egg_supply_row_tapped';
+
+  /// プレミアムたまご便を受け取った。プロパティ: [AnalyticsProps.count]（今回置けた個数）と
+  /// [AnalyticsProps.source]（egg_sheet / eggs_tab）。
+  static const premiumEggsClaimed = 'premium_eggs_claimed';
+
+  /// ジェムをプレミアムたまごに交換した。
+  static const gemEggExchanged = 'gem_egg_exchanged';
+
+  /// そろっていたスタンプをたまごに替えた（置き場所が無くて止まっていた分の受け取り）。
+  static const stampEggClaimed = 'stamp_egg_claimed';
+
+  /// 提供割合のページを表示した。プロパティ: [AnalyticsProps.source]（paywall / egg_sheet）。
+  static const eggOddsViewed = 'egg_odds_viewed';
+
   // --- マネタイズ（課金ファネル / PRICING §4） ---
 
   /// ペイウォールが表示された（課金ファネルの入口）。
@@ -149,4 +178,13 @@ abstract final class AnalyticsProps {
 
   /// 【0018】申告をスキップしたか。usual_minutes_reported。
   static const skipped = 'skipped';
+
+  /// 【1.4.0】たまごの入手元（stamp / premium / gem / welcome / quest）。egg_acquired。
+  static const eggSource = 'egg_source';
+
+  /// 【1.4.0】個数（たまごの数。1〜5 程度の小さい数）。egg_acquired / premium_eggs_claimed。
+  static const count = 'count';
+
+  /// 【1.4.0】「たまごを手に入れる」シートで押した行。egg_supply_row_tapped。
+  static const row = 'row';
 }

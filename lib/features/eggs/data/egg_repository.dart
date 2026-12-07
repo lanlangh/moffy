@@ -63,8 +63,12 @@ class MockEggRepository implements EggRepository {
   /// TODO(第2b): Supabase `eggs` select + Drift キャッシュに置換（S8 オフラインは Drift）。
   // Keep mock mutations when a ProviderScope/repository is rebuilt in-process.
   // A hot restart still intentionally restores the deterministic demo seed.
-  static final List<Egg> _sharedEggs = [
-    // 育成2枠（1つ active）＝リング強調のズレ確認用。成長差でヒビ段階も見える。
+  static final List<Egg> _sharedEggs = _seedEggs();
+
+  /// 見本の卵（プレビューの初期状態）。`acquired_source` は 0020 の値に合わせてある
+  /// （'premium' ＝ プレミアムたまごの目印が付く / 'stamp' ＝ 減らせた日スタンプのたまご）。
+  static List<Egg> _seedEggs() => [
+    // 育成3枠（1つがホームに出ているメインの卵）。成長差でヒビ段階も見える。
     const Egg(
       id: 'egg_starter',
       rarity: EggRarity.normal,
@@ -120,11 +124,91 @@ class MockEggRepository implements EggRepository {
       location: EggLocation.storage,
       slotIndex: null,
       isActive: false,
-      acquiredSource: 'standard',
+      acquiredSource: 'stamp',
     ),
   ];
 
   final List<Egg> _eggs = _sharedEggs;
+
+  /// 【モック専用】保管庫にある卵の数（たまごの入手のモックが「置き場所」を数えるのに使う）。
+  static int get mockStorageCount =>
+      _sharedEggs.where((e) => e.location == EggLocation.storage).length;
+
+  /// 【モック専用】新しい卵を置く（本番の `fn_place_new_egg` と同じ順: 空いている育成枠 → 保管庫）。
+  ///
+  /// たまごの入手のモック（`MockEggSupplyRepository`）が、受け取り・交換を画面の上で
+  /// 動かすために使う。置き場所が無ければ null（本番の `storage_full` と同じ）。
+  static Egg? placeMockEgg({
+    required String id,
+    required EggRarity rarity,
+    required String acquiredSource,
+    int growthPoints = 0,
+  }) {
+    final usedSlots = <int>{
+      for (final e in _sharedEggs)
+        if (e.location == EggLocation.incubating && e.slotIndex != null)
+          e.slotIndex!,
+    };
+    int? emptySlot;
+    for (var i = 1; i <= StorageLimits.incubationSlots; i++) {
+      if (!usedSlots.contains(i)) {
+        emptySlot = i;
+        break;
+      }
+    }
+
+    final Egg egg;
+    if (emptySlot != null) {
+      // メインの卵（ホームに出る卵）が無いときだけ、新しい卵をメインにする。
+      final hasMain = _sharedEggs.any(
+        (e) => e.location == EggLocation.incubating && e.isActive,
+      );
+      egg = Egg(
+        id: id,
+        rarity: rarity,
+        growthPoints: growthPoints,
+        location: EggLocation.incubating,
+        slotIndex: emptySlot,
+        isActive: !hasMain,
+        acquiredSource: acquiredSource,
+      );
+    } else {
+      if (mockStorageCount >= StorageLimits.freeStorageSlots) return null;
+      egg = Egg(
+        id: id,
+        rarity: rarity,
+        growthPoints: growthPoints,
+        location: EggLocation.storage,
+        slotIndex: null,
+        isActive: false,
+        acquiredSource: acquiredSource,
+      );
+    }
+    _sharedEggs.add(egg);
+    return egg;
+  }
+
+  /// メインの卵（ホームに出る卵）がいなくなったら、枠番号が一番小さい育成中の卵をメインにする。
+  void _promoteMainIfMissing() {
+    final hasMain = _eggs.any(
+      (e) => e.location == EggLocation.incubating && e.isActive,
+    );
+    if (hasMain) return;
+    var best = -1;
+    for (var i = 0; i < _eggs.length; i++) {
+      final e = _eggs[i];
+      if (e.location != EggLocation.incubating || e.slotIndex == null) continue;
+      if (best < 0 || e.slotIndex! < _eggs[best].slotIndex!) best = i;
+    }
+    if (best >= 0) _eggs[best] = _eggs[best].copyWith(isActive: true);
+  }
+
+  /// 【テスト用】モックの卵を最初の見本に戻す（共有リストなので、書き換えたテストが戻す）。
+  static void resetMockEggs() {
+    _sharedEggs
+      ..clear()
+      ..addAll(_seedEggs());
+  }
 
   @override
   Future<EggsState> loadEggs(EconomyParams params) async {
@@ -278,6 +362,9 @@ class MockEggRepository implements EggRepository {
         clearSlot: true,
       );
     }
+    // 本番（0020 の fn_hatch_egg）と同じく、メインの卵が孵化したら
+    // 残っている育成中の卵（枠番号が小さい順）をメインにする。
+    _promoteMainIfMissing();
 
     return HatchResult(
       species: species,

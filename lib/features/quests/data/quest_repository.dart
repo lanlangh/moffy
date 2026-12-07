@@ -3,6 +3,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import '../../../core/config/env.dart';
 import '../../../core/constants/economy.dart';
+import '../../../core/constants/egg_supply.dart';
 import '../../../core/constants/remote_config.dart';
 import '../../../core/error/failure.dart';
 import '../../../core/observability/log.dart';
@@ -31,6 +32,22 @@ abstract interface class QuestRepository {
   /// クライアントは「受取要求」を送るだけで、付与結果はサーバーが確定する。
   /// 戻り値は受取後のクエスト（rewardGranted=true）。失敗は [Failure] を throw。
   Future<Quest> claimReward(String questId);
+}
+
+/// 受け取りの期限が過ぎていたときの案内（`quest_expired`）。
+/// これが返ったら一覧を読み直す（[QuestsController.claim]）。
+const String kQuestExpiredMessage = '受け取りの期限が過ぎました';
+
+/// 受け取りに失敗したときの案内（`fn_grant_quest_reward` の例外メッセージ → 責めない文言）。
+///
+///   * `quest_not_completed` … まだ達成していない
+///   * `storage_full`        … 報酬のたまごを置く場所が無い（育成枠も保管庫もいっぱい）
+///   * `quest_expired`       … 受け取りの期限（期間の終わり）を過ぎた
+String questClaimFailureMessage(String serverMessage) {
+  if (serverMessage.contains('quest_not_completed')) return 'まだ達成していません';
+  if (serverMessage.contains('storage_full')) return kEggStorageFullMessage;
+  if (serverMessage.contains('quest_expired')) return kQuestExpiredMessage;
+  return '受け取りに失敗しました';
 }
 
 /// [MockQuestRepository] が出すクエストの id（表示順）。
@@ -393,10 +410,7 @@ class SupabaseQuestRepository implements QuestRepository {
       );
     } on PostgrestException catch (e, st) {
       Log.e('fn_grant_quest_reward failed: ${e.code}', error: e, stack: st);
-      if (e.message.contains('quest_not_completed')) {
-        throw ServerFailure('まだ達成していません', e);
-      }
-      throw ServerFailure('受け取りに失敗しました', e);
+      throw ServerFailure(questClaimFailureMessage(e.message), e);
     }
   }
 }

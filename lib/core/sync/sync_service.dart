@@ -1,11 +1,13 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../constants/egg_supply.dart';
 import '../observability/analytics_events.dart';
 import '../observability/log.dart';
 import '../observability/observability_providers.dart';
 import 'conflict_resolver.dart';
 import 'connectivity_provider.dart';
 import 'day_finalized_tick.dart';
+import 'egg_arrival_notice.dart';
 import 'finalize_models.dart';
 import 'sync_models.dart';
 import 'sync_queue.dart';
@@ -121,6 +123,10 @@ class SyncService {
       },
     );
 
+    // 0020: この確定で届いたたまご（スタンプがそろった1個 / はじめの補充）。
+    // 入手元と個数だけを送る。たまごタブが「たまごが◯個届きました」を出せるよう数を足す。
+    _noteArrivedEggs(result);
+
     // S8: サーバー確定pt（today分）とローカル暫定ptを競合解決。減算は抑止する。
     //   already_finalized（冪等スキップ）時は pointsAwarded=0 のため、
     //   ローカル暫定を維持する側に倒れる（既加算分を画面から消さない）。
@@ -147,6 +153,31 @@ class SyncService {
     //   * already_finalized（他端末が確定済み / 再送）でも finalized=true で合図する。
     //     サーバー状態は確定済み＝画面が古い可能性があるため、再取得させるのが正しい。
     _ref.read(dayFinalizedTickProvider.notifier).state++;
+  }
+
+  /// 確定で届いたたまごを計測し、案内の合図（[eggArrivalNoticeProvider]）に足す。
+  void _noteArrivedEggs(FinalizeDayResult result) {
+    if (result.eggsArrived <= 0) return;
+    final analytics = _ref.read(analyticsProvider);
+    if (result.stampEggGranted) {
+      analytics.capture(
+        AnalyticsEvents.eggAcquired,
+        properties: {
+          AnalyticsProps.eggSource: EggSources.stamp,
+          AnalyticsProps.count: 1,
+        },
+      );
+    }
+    if (result.welcomeEggs > 0) {
+      analytics.capture(
+        AnalyticsEvents.eggAcquired,
+        properties: {
+          AnalyticsProps.eggSource: EggSources.welcome,
+          AnalyticsProps.count: result.welcomeEggs,
+        },
+      );
+    }
+    _ref.read(eggArrivalNoticeProvider.notifier).state += result.eggsArrived;
   }
 
   /// 利用生データ提出操作をキューへ積む（ARCHITECTURE §1-5: オフライン中も積める / S8）。

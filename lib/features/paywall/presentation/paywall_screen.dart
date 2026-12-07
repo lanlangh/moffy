@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/ads/ads.dart';
+import '../../../core/constants/egg_supply.dart';
 import '../../../core/iap/iap_models.dart';
 import '../../../core/iap/iap_providers.dart';
 import '../../../core/iap/iap_service.dart';
@@ -13,6 +15,7 @@ import '../../../core/theme/tokens.dart';
 import '../../../core/widgets/common_widgets.dart';
 import '../../../core/widgets/nest_panel.dart';
 import '../../../core/widgets/state_views.dart';
+import '../../eggs/presentation/egg_odds_screen.dart';
 import '../../profile/domain/legal_links.dart';
 import 'paywall_controller.dart';
 
@@ -32,6 +35,9 @@ abstract final class PaywallSource {
 
   /// 図鑑のプレミアム導線。
   static const String collection = 'collection';
+
+  /// 「たまごを手に入れる」シートの、プレミアムたまご便の行（未加入のとき）。
+  static const String eggSheet = 'egg_sheet';
 }
 
 /// ペイウォール画面（プレミアム購入 / DESIGN_SYSTEM 準拠・PRICING §1,§4）。
@@ -47,6 +53,8 @@ abstract final class PaywallSource {
 ///   * 価格は **StoreProduct.priceString（ストア実額）** を表示（ハードコード禁止）。
 ///   * トライアル文言は **資格 eligible のときだけ**（PlanOffer.showTrialBadge / iap-setup）。
 ///   * 特典は **実装済みのものだけ**（PremiumBenefits.active / 詳細分析は宣伝しない）。
+///   * プレミアムたまごは **確率をそのまま**書く（4つの割合と注意書きを特典の下に並べ、
+///     「提供割合を見る」から全部の表へ行ける）。「レア以上確定」とは書かない。
 class PaywallScreen extends ConsumerStatefulWidget {
   const PaywallScreen({super.key, this.source});
 
@@ -186,8 +194,8 @@ class _EmptyOfferings extends StatelessWidget {
     }
     return EmptyState(
       icon: Icons.workspace_premium_outlined,
-      message: 'プランを準備中です',
-      subMessage: 'もう少しお待ちください。時間をおいて再度お試しください。',
+      message: 'いまはプランを表示できません',
+      subMessage: '時間をおいて、もう一度お試しください。',
       ctaLabel: '再読み込み',
       onCta: onRetry,
     );
@@ -319,7 +327,11 @@ class _PaywallBodyState extends ConsumerState<_PaywallBody> {
 
         // 自動更新・解約の注記（PRICING §1-1 / 3.1.2 必須表記）。
         _SubscriptionNotice(plan: selectedPlan),
-        const SizedBox(height: AppSpace.lg),
+        const SizedBox(height: AppSpace.sm),
+
+        // たまごの提供割合（購入の前に、全部の割合を確かめられるようにする）。
+        const Center(child: _OddsLink()),
+        const SizedBox(height: AppSpace.sm),
 
         // 復元 / サブスク管理（解約はストアから）。
         Row(
@@ -449,6 +461,11 @@ class _BenefitRow extends StatelessWidget {
               Text(benefit.title, style: AppType.bodyStrong),
               const SizedBox(height: AppSpace.xs),
               Text(benefit.description, style: AppType.caption),
+              // プレミアムたまごは、中身の割合と注意書きもここに書く。
+              if (benefit.kind == PremiumBenefitKind.premiumEgg) ...[
+                const SizedBox(height: AppSpace.md),
+                const _PremiumEggDetails(),
+              ],
             ],
           ),
         ),
@@ -467,6 +484,72 @@ class _BenefitRow extends StatelessWidget {
       case PremiumBenefitKind.adFree:
         return Icons.block_outlined;
     }
+  }
+}
+
+/// プレミアムたまごの中身（Mofi のレア度ごとの割合）と注意書き。
+///
+/// 数字は [EggSupply]（サーバーの seed と同じ値。割合から計算した値と一致することを
+/// テストで固定している）。全部の表は「提供割合を見る」のページがサーバーから読む。
+class _PremiumEggDetails extends StatelessWidget {
+  const _PremiumEggDetails();
+
+  @override
+  Widget build(BuildContext context) {
+    const labels = EggOdds.mofiRarityLabels;
+    const percents = EggSupply.premiumMofiPercentLabels;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text('プレミアムたまごから生まれる Mofi の割合', style: AppType.caption),
+        const SizedBox(height: AppSpace.xs),
+        Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpace.sm,
+            vertical: AppSpace.sm,
+          ),
+          decoration: const BoxDecoration(
+            color: AppColors.sectionFill,
+            borderRadius: AppRadius.smR,
+          ),
+          child: Row(
+            children: [
+              for (var i = 0; i < percents.length; i++)
+                Expanded(
+                  child: Column(
+                    children: [
+                      Text(labels[i], style: AppType.caption),
+                      Text('${percents[i]}%', style: AppType.numLabel),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: AppSpace.sm),
+        for (final note in EggSupply.premiumEggNotes)
+          Padding(
+            padding: const EdgeInsets.only(top: 2),
+            child: Text('・$note', style: AppType.caption),
+          ),
+      ],
+    );
+  }
+}
+
+/// 提供割合のページへのリンク（購入ボタンの近くに置く）。
+class _OddsLink extends StatelessWidget {
+  const _OddsLink();
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton(
+      // router の無い場所（部品だけの表示）でも落とさない。
+      onPressed: () => GoRouter.maybeOf(context)
+          ?.push(EggOddsScreen.pathWithSource(EggOddsSource.paywall)),
+      style: TextButton.styleFrom(foregroundColor: AppColors.primaryDeep),
+      child: const Text('提供割合を見る'),
+    );
   }
 }
 

@@ -11,6 +11,7 @@
 ///     即時UI反映・購入導線のための**補助情報**。機能解放の判定には使わない。
 library;
 
+import '../constants/egg_supply.dart';
 import '../constants/pricing.dart';
 
 /// プレミアム（entitlement `premium`）の有効性を表すクライアント側スナップショット。
@@ -205,6 +206,18 @@ class PremiumBenefits {
   ///   実態に一致させる。
   static List<PremiumBenefit> active({required bool showsAds}) {
     final benefits = <PremiumBenefit>[
+      // プレミアムたまご便（1.4.0 / migration 0020）。数字は EggSupply（サーバーの seed と
+      // 同じ値。計算値と一致することは test/egg_supply_constants_test.dart が見ている）。
+      //   * 確率をそのまま書く。「レア以上確定」とは書かない（プレミアムたまごからも
+      //     コモンの Mofi は生まれる＝優良誤認になる）。
+      //   * 4つの割合と注意書きは、課金画面がこの特典の下に並べる。
+      if (PremiumEntitlements.premiumUnlocksPremiumEgg)
+        const PremiumBenefit(
+          kind: PremiumBenefitKind.premiumEgg,
+          title: 'プレミアムたまごが${EggSupply.premiumEggIntervalDays}日に1個届く',
+          description: 'SSR が出る確率 ${EggSupply.premiumSsrPercentLabel}%'
+              '（スタンプのたまごの約${EggSupply.premiumSsrRatioLabel}倍）',
+        ),
       // 保管枠の増加（freeStorageSlots → premiumStorageSlots）。
       const PremiumBenefit(
         kind: PremiumBenefitKind.storage,
@@ -215,28 +228,14 @@ class PremiumBenefits {
       ),
     ];
 
-    // 限定Mofi / プレミアム卵は **v1.0 では実装フラグ off**（未実装のため列挙しない）。
-    //   両特典は付与機構が入るまで宣伝しない（PremiumEntitlements のコメント参照 / 誇大表示回避）。
-    //   実装後にフラグを true へ戻せば、下記の（実態に即した）文言で自動的に列挙される。
-    // 限定Mofi（実装フラグが true のときだけ）。文言は「必ず/でしか」等の断定を避け、
-    //   確率で高レアに出会いやすくなる、という実態ベースにする（景表法）。
+    // 限定Mofi は実装フラグ off（限定個体は 0 体。実装するまで宣伝しない / 誇大表示回避）。
+    //   文言は「必ず/でしか」等の断定を避け、実態ベースにする（景表法）。
     if (PremiumEntitlements.premiumUnlocksExclusiveMofi) {
       benefits.add(
         const PremiumBenefit(
           kind: PremiumBenefitKind.exclusiveMofi,
           title: 'レアな仲間に出会いやすく',
           description: 'SSRや色違いのMofiに、ぐっと出会いやすくなります。',
-        ),
-      );
-    }
-
-    // プレミアム卵（実装フラグが true のときだけ）。
-    if (PremiumEntitlements.premiumUnlocksPremiumEgg) {
-      benefits.add(
-        const PremiumBenefit(
-          kind: PremiumBenefitKind.premiumEgg,
-          title: 'プレミアム卵を解放',
-          description: '高レアリティの卵への導線が開きます。',
         ),
       );
     }

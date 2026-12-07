@@ -5,6 +5,9 @@ import '../../../../core/widgets/common_widgets.dart';
 import '../../../../core/widgets/egg_art.dart';
 import '../../domain/quest_models.dart';
 
+/// 「連続をキープ」がまだ達成になっていないときの表示。
+const String kStreakKeepPendingLabel = '昨日の結果で決まります';
+
 /// クエスト1件のカード（SCREEN_FLOWS §5）。進捗バー + 報酬 + 受取CTA。
 ///
 /// 報酬アイコンはSVG相当の Material アイコン（絵文字をアイコン代わりにしない / 禁止事項）。
@@ -99,7 +102,9 @@ class QuestCard extends StatelessWidget {
       QuestConditionType.streakKeep || QuestConditionType.unknown => '',
     };
     if (q.condition.type == QuestConditionType.streakKeep) {
-      return q.isCompleted ? '達成' : '今日まだ';
+      // 連続は前の日の結果（◎か○）で決まる。きょうの行動では変わらないので
+      // 「今日まだ」とは言わない（押しても進まないことを急かさない）。
+      return q.isCompleted ? '達成' : kStreakKeepPendingLabel;
     }
     // app_under（「○分まで」）は "あと○分（上限N分）" で残り allowance を明示（progress=使用分）。
     // バーは使用量で埋まる（予算メーター）が、文言は残り時間で「あとどれだけ使えるか」を伝える。
@@ -163,9 +168,12 @@ class _ClaimButton extends StatelessWidget {
     // 達成・未受取: 受取ボタン。onClaim=null（オフライン）でグレーアウト。
     // コアループ最重要操作なので、指で押しやすいよう 48dp 相当のタップ領域を確保する
     // （shrinkWrap+Size.zero でのタップ潰しをやめる）。
+    // アプリのテーマは ElevatedButton の最小幅を「横いっぱい」にしている。横並び（Row）の
+    // 中では幅が決まらなくなるので、最小サイズをここで決め直す（高さ 48 は保つ）。
     return ElevatedButton(
       onPressed: onClaim,
       style: ElevatedButton.styleFrom(
+        minimumSize: const Size(0, 48),
         padding: const EdgeInsets.symmetric(
           horizontal: AppSpace.lg,
           vertical: AppSpace.md,
