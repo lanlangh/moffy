@@ -1,0 +1,267 @@
+name: DB Apply 0020 (egg economy)
+
+# 0020（たまごの配り方とプレミアム）をライブ DB(moffy-prod)へ **1トランザクションで** 適用する。
+#
+#   DDL    profiles.egg_stamps / welcome_eggs_granted_at / premium_egg_last_at / premium_first_egg_at
+#          entitlements.premium_since / premium_ended_at（+ トリガー）/ egg_grants（卵を配った記録）
+#   設定   app_config: egg_growth_mode / egg_welcome_fill / egg_stamp / premium_egg / gem_egg_cost
+#   関数   fn_apply_growth（枠番号つきの育成卵すべてに加点）/ fn_finalize_day（スタンプ・最初の3個）/
+#          fn_claim_warmup（最初の卵の置き場所）/ fn_hatch_egg（メインの切り替え・最初の3個）/
+#          fn_ensure_first_egg / fn_eggs_enforce_storage_cap（加入判定で期限も見る）
+#          新設: fn_egg_supply_status / fn_claim_stamp_egg / fn_claim_premium_eggs /
+#                fn_buy_premium_egg（アプリが呼ぶ）と内部専用 7 本
+#
+# ⚠️ **DB が先・アプリ（1.4.0）が後**。1.4.0 は fn_egg_supply_status などを呼ぶので、
+#   0020 より先に出すと「たまごを手に入れる」が読み込みに失敗する。
+#   公開中の 1.3.0 は、関数の引数と戻り値の形が同じ（キーを足しただけ）なのでそのまま動く。
+#
+# ⚠️ 適用した時点では、残高・ジェム・卵は1行も書き換えない（列の追加と、加入中の
+#   entitlements 行に premium_since を入れるだけ）。そのあと、各ユーザーの次の確定・孵化・
+#   状態取得のときから動きが変わる:
+#     * 枠番号つきの育成卵すべてに、その日の pt が入る（1.3.0 のままでも）
+#     * 孵化したことのある人に、未孵化の卵が3個になるまで補充される（1人1回）
+#     * ◎か○ の日ごとにスタンプがたまり、3個でたまご1個が届く
+#   いちばん軽い戻し方は設定1行（関数は触らない）:
+#     update public.app_config set value = '"active_only"'::jsonb where key = 'egg_growth_mode';
+#
+# ⚠️ 利用の少ない時間帯に流す。profiles への列の追加は、ロックを待つあいだ（最大で lock_timeout）
+#   ほかの読み書きも待たせる。待ち切れなければ失敗して何も変わらない（もう一度流せばよい）。
+#
+# ⚠️ 取り消しにくい変更: 関数6本の全文置換。適用前の定義は ops スキーマへ保存する
+#   （ロールバック手順は 0020 のヘッダ ⓪〜⑤。ops.snap_0020_functions の def を流せば関数は
+#   戻る。grant/revoke だけは手で再掲）。配った卵は取り上げない。
+#   残高・卵は DB 内に複製しない（個人に紐づくデータを退会後まで残さない）。
+#
+# ⚠️ main からだけ実行できる（Guard ステップ）。workflow_dispatch はブランチを選べるため、
+#   レビュー前のブランチの SQL を本番へ流せてしまうのを防ぐ。PR をマージしてから実行する。
+#
+# ⚠️ `gh workflow run` は送った瞬間に始まり、拒否しても止まらない（ORG_STATE 教訓1）。
+#   誤起動を防ぐため、入力 confirm に "apply-0020" と打たないと何もせず終わる。
+#
+# 検査（supabase/verify/0020_applied.sql）は適用と同じトランザクションの中で走る。
+#   落ちれば適用ごとロールバックされ、本番は適用前のまま残る。
+#   検査は「課金画面に書く数字（SSR 7.4% など）が本番の抽選表から出ること」も見る。
+#
+# 冪等: add column if not exists / create table if not exists / create or replace /
+#       on conflict do nothing / revoke・grant は再実行安全。
+#       ops のスナップショットは if not exists なので初回（適用前）の値が残る。
+# 接続は Secret SUPABASE_DB_URL。前提: 0001〜0019 は適用済み（0017 は不要）。手動実行のみ。
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: '本番 DB に 0020 を適用します。意思確認として apply-0020 と入力'
+        required: true
+        type: string
+
+# GITHUB_TOKEN は読み取りだけ（このワークフローはリポジトリに何も書かない）。
+permissions:
+  contents: read
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    # 本番 DB を書く job は GitHub Environment「production」に紐づける（db-apply-0019 と同じ）。
+    environment: production
+    steps:
+      - name: Guard (main 以外からは実行しない)
+        run: |
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::このワークフローは main からだけ実行できます（選ばれた ref: $GITHUB_REF）。PR をマージしてから、Branch に main を選んで実行してください。"
+            exit 1
+          fi
+          echo "ref OK: $GITHUB_REF"
+
+      - name: Confirm (誤起動ガード)
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "apply-0020" ]; then
+            echo "::error::confirm が apply-0020 ではありません（入力: '$CONFIRM'）。何もせず終了します。"
+            exit 1
+          fi
+          echo "confirm OK"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check secret present
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$DB_URL" ]; then
+            echo "::error::SUPABASE_DB_URL secret が未設定です。"
+            exit 1
+          fi
+          psql --version
+
+      # --- 前提の確認 -----------------------------------------------------------
+      # 0020 は 0005 / 0009 / 0010 / 0016 / 0018 の関数を**全文置換**し、0019 の
+      # fn_place_new_egg を使う。土台が古い DB に当てると、置換で以前の修正が巻き戻った
+      # 状態になる（または、卵を置く関数が無くて確定のたびに警告が出る）。
+      - name: Gate (前提マイグレーションの確認)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DB_URL" -v ON_ERROR_STOP=1 <<'SQL'
+          do $$
+          declare
+            v_src text;
+          begin
+            -- 0019: 卵の置き場所を決める関数（0020 のどの入口もこれで卵を置く）。
+            if to_regprocedure('public.fn_place_new_egg(uuid, public.egg_rarity, text, integer)') is null then
+              raise exception '適用中止: 0019 が未適用（fn_place_new_egg が無い）。先に db-apply-0019 を実行すること。';
+            end if;
+            -- 0018: 評価制の確定と、初回ボーナスの生涯上限。
+            --   再実行（既に 0020 適用済み）でも同じ文字列が残るので通る。
+            v_src := coalesce((select prosrc from pg_proc where oid = to_regprocedure('public.fn_finalize_day(date)')), '');
+            if v_src not like '%daily_bands%' or v_src not like '%v_is_measured is not true%' then
+              raise exception '適用中止: 0018 が未適用（fn_finalize_day が評価制になっていない）。';
+            end if;
+            v_src := coalesce((select prosrc from pg_proc where oid = to_regprocedure('public.fn_claim_warmup(integer)')), '');
+            if v_src not like '%v_warmup_total%' then
+              raise exception '適用中止: 0018 が未適用（fn_claim_warmup に生涯上限が無い）。';
+            end if;
+            -- 0016: 発生源キーつきの fn_apply_growth。
+            v_src := coalesce((select prosrc from pg_proc
+                                where oid = to_regprocedure('public.fn_apply_growth(uuid, integer, date, text)')), '');
+            if v_src not like '%p_source_key%' then
+              raise exception '適用中止: 0016 が未適用（fn_apply_growth(uuid, integer, date, text) が無い）。';
+            end if;
+            -- 0005 / 0009: 置換する入口が存在すること。
+            v_src := coalesce((select prosrc from pg_proc where oid = to_regprocedure('public.fn_hatch_egg(uuid)')), '');
+            if v_src not like '%already_hatched%' then
+              raise exception '適用中止: 0005 が未適用（fn_hatch_egg に再孵化防止が無い）。';
+            end if;
+            if to_regprocedure('public.fn_ensure_first_egg()') is null then
+              raise exception '適用中止: 0009 が未適用（fn_ensure_first_egg が無い）。';
+            end if;
+            -- 0010: 保管上限のトリガー（fn_place_new_egg は「満杯なら INSERT が捨てられる」前提）。
+            if not exists (select 1 from pg_trigger where tgname = 'trg_eggs_enforce_storage_cap' and not tgisinternal) then
+              raise exception '適用中止: 0010 が未適用（保管上限のトリガーが無い）。';
+            end if;
+            -- 抽選表（0001）。0020 から実際に使う。無ければスタンプの卵が全部ノーマルになる。
+            if public.cfg('egg_drop_distribution') -> 'standard' is null
+               or public.cfg('egg_drop_distribution') -> 'premium' is null then
+              raise exception '適用中止: app_config.egg_drop_distribution に standard / premium が無い。';
+            end if;
+            raise notice '=== 前提ゲート PASS（0005/0009/0010/0016/0018/0019 適用済み・抽選表あり）===';
+          end $$;
+          SQL
+
+      # --- 適用前の可視化（PUBLIC リポジトリ。ID・残高は出さない） ----------------------
+      - name: Inspect before apply (失敗させない)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          echo "### 抽選表（マスタ。個人データではない）"
+          psql "$DB_URL" -c "select value from public.app_config where key = 'egg_drop_distribution';" || true
+          psql "$DB_URL" -c "select egg_rarity, distribution from public.drop_tables order by egg_rarity;" || true
+          echo "### 0020 が足す設定キー（適用前は 0 行のはず。あれば上書きしない）"
+          psql "$DB_URL" -c "select key, value from public.app_config where key in ('egg_growth_mode','egg_welcome_fill','egg_stamp','premium_egg','gem_egg_cost') order by key;" || true
+          echo "### 影響を受ける人数（件数だけ）"
+          echo "### premium_no_expiry = 期限なしで加入中の行。審査用アカウントのほかに居れば、古い Webhook が TRANSFER で書いた行"
+          echo "###   （0020 では期限なし＝加入中なので、そのままだとたまご便がずっと届く。Webhook を再デプロイしたあと、"
+          echo "###     RevenueCat の管理画面で Webhook の「Send test event」を押すと、実際の加入状態に書き直される）"
+          psql "$DB_URL" -c "select (select count(*) from (select user_id from public.eggs where location = 'incubating' and slot_index between 1 and 3 group by user_id having count(*) >= 2) t) as users_with_2plus_slotted_eggs, (select count(distinct user_id) from public.eggs where location = 'hatched') as users_who_hatched, (select count(*) from public.entitlements where is_premium and (expires_at is null or expires_at > now())) as premium_active, (select count(*) from public.entitlements where is_premium and expires_at is not null and expires_at <= now()) as premium_flag_but_expired, (select count(*) from public.entitlements where is_premium and expires_at is null) as premium_no_expiry;" || true
+
+      # 0020 は適用の時点で残高・卵を書かない。前後で突き合わせる。
+      - name: Snapshot BEFORE (runner ローカルのみ / 公開しない)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DB_URL" -At -F '|' \
+            -c "select id, point_balance, pooled_points, gem_balance from public.profiles order by id;" \
+            > /tmp/balances_before.txt
+          psql "$DB_URL" -At -F '|' \
+            -c "select id, rarity, growth_points, location, slot_index, is_active from public.eggs order by id;" \
+            > /tmp/eggs_before.txt
+          psql "$DB_URL" -At -F '|' \
+            -c "select user_id, is_premium, expires_at from public.entitlements order by user_id;" \
+            > /tmp/entitlements_before.txt
+          echo "### 取得できた行数だけを出す（ID・残高は公開ログに出さない）"
+          wc -l /tmp/balances_before.txt /tmp/eggs_before.txt /tmp/entitlements_before.txt
+
+      # --- 本体: 1トランザクションで適用 -------------------------------------------
+      # 先に DB の中（ops スキーマ）へ「戻すための材料」を残す（個人データは含めない）:
+      #   * 置換する関数6本の定義（pg_get_functiondef）… ロールバック①
+      #   * app_config の適用前の値（マスタ）
+      # lock_timeout: 列の追加とトリガーの作成は profiles / entitlements のロックを一瞬取る。
+      #   取得待ちは 5 秒で諦めて全体をロールバックする（本番の通常操作を巻き込まない）。
+      #   そのときは何も変わっていないので、時間をおいてもう一度実行すればよい。
+      # 検査（supabase/verify/0020_applied.sql・読むだけ）を**同じトランザクションの最後**に流す。
+      #   検査が落ちれば適用ごとロールバックされる＝「ワークフローは赤いのに本番には
+      #   反映済み」という紛らわしい状態を作らない。
+      - name: Apply 0020 + verify (single transaction)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DB_URL" -v ON_ERROR_STOP=1 --single-transaction \
+            -c "set lock_timeout = '5s'; set statement_timeout = '180s';" \
+            -c "create schema if not exists ops; \
+                revoke all on schema ops from public, anon, authenticated; \
+                create table if not exists ops.snap_0020_functions as \
+                  select p.proname, pg_get_function_identity_arguments(p.oid) as args, \
+                         pg_get_functiondef(p.oid) as def, now() as taken_at \
+                    from pg_proc p join pg_namespace n on n.oid = p.pronamespace \
+                   where n.nspname = 'public' \
+                     and p.proname in ('fn_apply_growth','fn_finalize_day','fn_claim_warmup', \
+                                       'fn_hatch_egg','fn_ensure_first_egg','fn_eggs_enforce_storage_cap'); \
+                create table if not exists ops.snap_0020_app_config as \
+                  select key, value, description, now() as taken_at from public.app_config; \
+                revoke all on all tables in schema ops from public, anon, authenticated;" \
+            -f supabase/migrations/0020_egg_economy.sql \
+            -f supabase/verify/0020_applied.sql
+
+      # --- 前後比較（異常判定ではなく、人間が見る材料） ------------------------------
+      # ⚠️ ここを exit 1 にしてはいけない。適用は既に COMMIT 済み。落としても何も戻らない。
+      #    公開中は、適用中に走った実ユーザーの通常操作だけで差分が出る＝偽陽性が常態。
+      - name: Compare balances, eggs and entitlements (warning only)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          psql "$DB_URL" -At -F '|' \
+            -c "select id, point_balance, pooled_points, gem_balance from public.profiles order by id;" \
+            > /tmp/balances_after.txt
+          psql "$DB_URL" -At -F '|' \
+            -c "select id, rarity, growth_points, location, slot_index, is_active from public.eggs order by id;" \
+            > /tmp/eggs_after.txt
+          psql "$DB_URL" -At -F '|' \
+            -c "select user_id, is_premium, expires_at from public.entitlements order by user_id;" \
+            > /tmp/entitlements_after.txt
+          for pair in balances eggs entitlements; do
+            if diff -u /tmp/${pair}_before.txt /tmp/${pair}_after.txt > /tmp/${pair}_diff.txt; then
+              echo "=== $pair は1行も動いていない ==="
+            else
+              echo "::warning::$pair に差分がある。0020 は適用の時点でこれらを書かないので、通常は適用中の実ユーザー操作（日次確定 / 孵化 / 新規サインイン / 課金の通知）による正当な変化。適用の直後から、確定・孵化のたびに卵が増える・複数の卵が育つのは 0020 の仕様。"
+              echo "差分の行数（内容は PUBLIC リポジトリのログに出さない）:"
+              wc -l < /tmp/${pair}_diff.txt
+            fi
+          done
+
+      # --- 適用後の確認（COMMIT 済み。ここは見るだけ） -----------------------------
+      # 合否の検査は Apply の同じトランザクションの中で済んでいる（落ちていればここへ来ない）。
+      - name: Show result (見るだけ)
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          echo "### 0020 の設定（適用後）"
+          psql "$DB_URL" -c "select key, value from public.app_config where key in ('egg_growth_mode','egg_welcome_fill','egg_stamp','premium_egg','gem_egg_cost') order by key;" || true
+          echo "### 加入中の行に premium_since が入ったか（件数だけ）"
+          psql "$DB_URL" -c "select count(*) filter (where premium_since is not null) as with_since, count(*) as premium_active from public.entitlements where is_premium and (expires_at is null or expires_at > now());" || true
+          echo "### 戻すための材料（件数。個人データは含まない）"
+          psql "$DB_URL" -c "select (select count(*) from ops.snap_0020_functions) as functions, (select count(*) from ops.snap_0020_app_config) as app_config_rows;" || true
+
+      - name: Next steps
+        run: |
+          echo "✅ 0020 を適用しました。次にやること:"
+          echo "  1. 「DB Permission Check」を実行して権限グリッド全体を再確認する（0020 の期待値に更新済み）"
+          echo "  2. Supabase の Function Secret に REVENUECAT_SECRET_API_KEY（RevenueCat の Secret API key）を入れてから、"
+          echo "     Webhook（revenuecat-webhook）を再デプロイする（購入を別の端末へ移したとき、移した元の加入を外す修正）。"
+          echo "     キーが無いと、移した先の加入状態を確かめられない通知は失敗（500）になる。手順は docs/IAP_SETUP.md"
+          echo "  2b. 再デプロイのあと、RevenueCat の管理画面で Webhook の「Send test event」を1回押す"
+          echo "     （古い Webhook が書いた「期限なしの加入中」の行を、実際の加入状態に書き直す。応答に件数が出る）"
+          echo "  3. 公開中の 1.3.0 で、次の日の確定のあと 卵が複数育つこと・スタンプの卵が届くことを実機で見る"
+          echo "  4. そのあとでアプリ 1.4.0 を出す（DB が先・アプリが後）"
+          echo "  5. 急いで止めたいとき: update public.app_config set value = '\"active_only\"'::jsonb where key = 'egg_growth_mode';（育つのがメインの1個だけに戻る）"
+          echo "  6. ロールバックが要らないと分かったら ops.snap_0020_functions / snap_0020_app_config を drop する（個人データは含まない）"

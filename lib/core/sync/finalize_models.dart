@@ -225,6 +225,16 @@ class FinalizeDayResult {
   /// 【0018】'default' | 'reported' | 'measured'。無ければ null。
   final String? usualMinutesSource;
 
+  /// 【0020】この確定で、減らせた日スタンプがそろって たまごが1個届いたか
+  /// （`egg_stamps.egg_granted`）。旧サーバーの戻りには無く、その場合は false。
+  final bool stampEggGranted;
+
+  /// 【0020】この確定で届いた「はじめの補充」のたまごの数（`welcome_eggs`）。無ければ 0。
+  final int welcomeEggs;
+
+  /// 【0020】この確定で届いたたまごの数（スタンプの1個 + はじめの補充）。
+  int get eggsArrived => (stampEggGranted ? 1 : 0) + welcomeEggs;
+
   const FinalizeDayResult({
     required this.finalized,
     this.reason,
@@ -242,6 +252,8 @@ class FinalizeDayResult {
     this.isMeasured = true,
     this.usualMinutes,
     this.usualMinutesSource,
+    this.stampEggGranted = false,
+    this.welcomeEggs = 0,
   });
 
   /// migration 0002 の `jsonb_build_object(...)` 形からパースする。
@@ -269,7 +281,15 @@ class FinalizeDayResult {
       isMeasured: j['is_measured'] != false,
       usualMinutes: (j['usual_minutes'] as num?)?.toInt(),
       usualMinutesSource: j['usual_minutes_source'] as String?,
+      stampEggGranted: _asMap(j['egg_stamps'])?['egg_granted'] == true,
+      welcomeEggs: _countOf(j['welcome_eggs']),
     );
+  }
+
+  /// 0 以上の個数として読む（数値でない・負の値は 0）。
+  static int _countOf(Object? v) {
+    final n = v is num ? v.toInt() : 0;
+    return n < 0 ? 0 : n;
   }
 
   /// egg_applied は jsonb（Map）または 'null'（SQLのnull→Dartのnull）で返る。
@@ -353,12 +373,17 @@ class EnsureFirstEggResult {
   /// 保つためのフラグ（granted=true かつ is_first_ever=true のときだけ計測する）。
   final bool isFirstEver;
 
+  /// 【0020】この呼び出しで届いた「はじめの補充」のたまごの数（`welcome_eggs`）。無ければ 0。
+  /// 孵化したことのある人に1人1回だけ届く。届いたときは [granted] も true になる。
+  final int welcomeEggs;
+
   const EnsureFirstEggResult({
     required this.granted,
     required this.reason,
     this.eggId,
     this.rarity,
     this.isFirstEver = false,
+    this.welcomeEggs = 0,
   });
 
   /// 未付与（Mock 未配線 / オフライン / 失敗）の既定結果。granted=false で画面を止めない。
@@ -373,5 +398,6 @@ class EnsureFirstEggResult {
         eggId: j['egg_id'] as String?,
         rarity: j['rarity'] as String?,
         isFirstEver: j['is_first_ever'] == true,
+        welcomeEggs: FinalizeDayResult._countOf(j['welcome_eggs']),
       );
 }
