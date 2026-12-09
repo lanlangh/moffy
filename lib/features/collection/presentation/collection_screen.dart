@@ -36,9 +36,10 @@ class CollectionScreen extends ConsumerWidget {
 
     return Scaffold(
       backgroundColor: AppColors.bg,
-      appBar: AppBar(title: const Text('図鑑')),
+      // 上部の見出し（AppBar「図鑑」）は置かない。下タブの名前と同じで
+      // 重複するため（2026-12-04 オーナー指摘）。AppBar が担っていた
+      // ステータスバー分の余白は、下の SafeArea(top: true) で確保する。
       body: SafeArea(
-        top: false,
         child: async.when(
           loading: () => const Center(child: NestSkeleton(label: '図鑑をひらいています')),
           error: (e, _) => ErrorView(
