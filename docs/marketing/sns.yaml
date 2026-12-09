@@ -1,0 +1,31 @@
+# Moffy の SNS 運用登録（Muse と Claude Code の共通の前提）
+app: Moffy
+sns_folder: docs/marketing/          # marketing/sns/ ではなく、既存のこのフォルダが正
+rulebook: docs/marketing/SNS_OPERATION_BRIEF.md   # 恒久ルール（禁止表現・媒体別の流儀・画像ルール）の本体
+
+account:
+  type: 個人開発者アカウント（「AIを使ってアプリ開発中」名義）。Moffy専用ではない
+  shared_with_other_apps: true       # 同じアカウントで他アプリ（TSUZURU 等）の投稿も出る。Moffy の投稿は content_id で区別する
+  profile_link: litlink（複数アプリのメニュー）
+  history: Xは過去に宣伝の連投でBAN歴あり／コメントにURLを置いてBAN
+
+platforms:
+  - id: instagram
+    format: リール（静止画1枚は不可。GPT生成画像を最大4枚並べる＋音源）
+    account: TBD                     # 要確認：アカウント名
+  - id: threads
+    format: 画像1枚（4:5）＋本文
+    topic: デジタルデトックス         # トピックは1つだけ。アカウント単位でジャンル判定されるので変えない
+    account: TBD
+  - id: x
+    format: 画像1枚（4:5）＋本文（日本語140字以内）
+    account: TBD
+    rules: 本文にもリプライにもURLを置かない
+not_used: [tiktok, youtube]          # 2026-08-17 時点のオーナー指示。追加したらここを更新する
+
+target:
+  primary: SNSを見すぎてしまう18〜35歳（スマホ時間を減らしたいが、制限アプリは続かなかった人）
+  secondary: かわいい育成・収集ゲームが好きな人
+  not_target: 開発者（#個人開発 は開発の裏話の回だけに使う）
+
+content_id: 3桁の連番（001, 002, …）。posts/<content_id>/ と posts.csv の content_id を一致させる
