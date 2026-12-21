@@ -5,6 +5,7 @@ rulebook: docs/marketing/SNS_OPERATION_BRIEF.md   # 恒久ルール（禁止表�
 
 account:
   type: 個人開発者アカウント（「AIを使ってアプリ開発中」名義）。Moffy専用ではない
+  plan: Moffy専用アカウントを作る方針（2026-12-21・オーナー）。媒体・ハンドル・人物像は未決定。作ったら platforms の account をこちらに差し替える
   shared_with_other_apps: true       # 同じアカウントで他アプリ（TSUZURU 等）の投稿も出る。Moffy の投稿は content_id で区別する
   profile_link: litlink（複数アプリのメニュー）
   history: Xは過去に宣伝の連投でBAN歴あり／コメントにURLを置いてBAN
