@@ -8,6 +8,7 @@ account:
   shared_with_other_apps: true       # 同じアカウントで他アプリ（TSUZURU 等）の投稿も出る。Moffy の投稿は content_id で区別する
   profile_link: litlink（複数アプリのメニュー）
   history: Xは過去に宣伝の連投でBAN歴あり／コメントにURLを置いてBAN
+  known_handle: "@gaku_ai_dev"     # 宣伝投稿の実績があるアカウント（sns_book_notes.md）。下の各媒体でも同じハンドルかは未確認
 
 platforms:
   - id: instagram
