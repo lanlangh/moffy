@@ -9,7 +9,7 @@ account:
   design_doc: docs/marketing/account_design.md   # 専用アカウントの設計案（2026-12-24）。オーナーの承認待ち。承認された項目から、このファイルに写す
   sns_count: 1                       # 専用アカウントで運用する SNS は、最適なもの1つにしぼる（2026-12-24・オーナー）
   dedicated_sns: instagram           # 専用アカウントで運用する SNS（2026-12-24・オーナー決定）。下の platforms は、いまの @gaku_ai_dev 側の一覧。専用アカウントを作ったら差し替える
-  decision_order: マーケティング設定（ペルソナ・ベンチマークなど）→ SNS を1つ選ぶ → 名前・投稿の中身（2026-12-24・オーナー）
+  decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド（ここまで決定）→ KGI → KPI → ベンチマーク（Muse が調べる）→ 投稿文 → 投稿の型 → プロフィール → 誘導 → 頻度 → 記録の決まり（2026-12-24・オーナー）
   marketing_settings: docs/marketing/marketing_settings.md   # 先に決める土台。1項目ずつ決定中（🔒 が決定）
   role_split: 開発記録・作る話は @gaku_ai_dev 側、Moffy の世界観は専用アカウント側（2026-12-21・オーナー）
   shared_with_other_apps: true       # 同じアカウントで他アプリ（TSUZURU 等）の投稿も出る。Moffy の投稿は content_id で区別する
@@ -39,7 +39,7 @@ production:                          # 制作の体制（2026-12-24 の設計依
   note: ブリーフ §8 の「オーナーの作業上限」の本文は未更新。CapCut でどこまでやるかはオーナーに確認中（account_design.md §13 の C2）
 
 target:                              # 2026-12-24・オーナー決定（経緯は marketing_settings.md §3）
-  primary: 休みの日に、ショート動画やSNSをだらだら見てしまう。無駄に過ごしたと後悔していて、見る時間を減らしたい18〜35歳の人
+  primary: 休みの日に、ショート動画やSNSを見て1日が終わることが月2回以上ある。無駄に過ごしたと後悔していて、見る時間を減らしたい18歳以上の人
   secondary: デジタルデトックスをしたい人（もう方法を探している人。タグや検索で来る）
   persona: 茂木 茜（29歳・女性・独身・会社員）。全文は marketing_settings.md §3
   not_target: 開発者（#個人開発 は開発の裏話の回だけに使う）
