@@ -7,6 +7,9 @@ account:
   type: 個人開発者アカウント（「AIを使ってアプリ開発中」名義）。Moffy専用ではない
   plan: Moffy専用アカウントを作る方針（2026-12-21・オーナー）。媒体・ハンドル・人物像は未決定。作ったら platforms の account をこちらに差し替える
   design_doc: docs/marketing/account_design.md   # 専用アカウントの設計案（2026-12-24）。オーナーの承認待ち。承認された項目から、このファイルに写す
+  sns_count: 1                       # 専用アカウントで運用する SNS は、最適なもの1つにしぼる（2026-12-24・オーナー）。どれにするかは未決定
+  decision_order: マーケティング設定（ペルソナ・ベンチマークなど）→ SNS を1つ選ぶ → 名前・投稿の中身（2026-12-24・オーナー）
+  marketing_settings: docs/marketing/marketing_settings.md   # 先に決める土台（案・オーナーの承認待ち）
   role_split: 開発記録・作る話は @gaku_ai_dev 側、Moffy の世界観は専用アカウント側（2026-12-21・オーナー）
   shared_with_other_apps: true       # 同じアカウントで他アプリ（TSUZURU 等）の投稿も出る。Moffy の投稿は content_id で区別する
   profile_link: litlink（複数アプリのメニュー）
