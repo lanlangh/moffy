@@ -9,7 +9,7 @@ account:
   design_doc: docs/marketing/account_design.md   # 専用アカウントの設計案（2026-12-24）。オーナーの承認待ち。承認された項目から、このファイルに写す
   sns_count: 1                       # 専用アカウントで運用する SNS は、最適なもの1つにしぼる（2026-12-24・オーナー）
   dedicated_sns: instagram           # 専用アカウントで運用する SNS（2026-12-24・オーナー決定）。下の platforms は、いまの @gaku_ai_dev 側の一覧。専用アカウントを作ったら差し替える
-  decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド（ここまで決定）→ KGI → KPI → ベンチマーク（Muse が調べる）→ 投稿文 → 投稿の型 → プロフィール → 誘導 → 頻度 → 記録の決まり（2026-12-24・オーナー）
+  decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド → KGI → KPI（ここまで決定）→ ベンチマーク（Muse が調べる）→ 投稿文 → 投稿の型 → プロフィール → 誘導 → 頻度 → 記録の決まり（2026-12-24・オーナー）
   marketing_settings: docs/marketing/marketing_settings.md   # 先に決める土台。1項目ずつ決定中（🔒 が決定）
   role_split: 開発記録・作る話は @gaku_ai_dev 側、Moffy の世界観は専用アカウント側（2026-12-21・オーナー）
   shared_with_other_apps: true       # 同じアカウントで他アプリ（TSUZURU 等）の投稿も出る。Moffy の投稿は content_id で区別する
@@ -43,5 +43,12 @@ target:                              # 2026-12-24・オーナー決定（経緯�
   secondary: デジタルデトックスをしたい人（もう方法を探している人。タグや検索で来る）
   persona: 茂木 茜（29歳・女性・独身・会社員）。全文は marketing_settings.md §3
   not_target: 開発者（#個人開発 は開発の裏話の回だけに使う）
+
+kgi: 2027年3月31日までに、Instagram経由（App Storeのキャンペーンリンク ct=ig_profile）の初回ダウンロードが累計5件   # 2026-12-24・オーナー決定
+kpi:                                 # すべて仮置き。1か月後に実際の値で見直す。数え方は marketing_settings.md §3
+  reach_per_post: 170                # 合計÷本数（7日目の値）。Muse
+  profile_visit_rate: 3%             # アクセス÷アカウント全体のリーチ（直近28日の合計）。Muse
+  link_tap_rate: 15%                 # タップ÷アクセス（直近28日の合計）。Muse
+  download_rate: 30%                 # App Store の初回ダウンロード÷タップ（期間の累計）。オーナーが月1回
 
 content_id: 3桁の連番（001, 002, …）。posts/<content_id>/ と posts.csv の content_id を一致させる
