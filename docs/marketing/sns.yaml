@@ -9,7 +9,7 @@ account:
   design_doc: docs/marketing/account_design.md   # 専用アカウントの設計案（2026-12-24）。オーナーの承認待ち。承認された項目から、このファイルに写す
   sns_count: 1                       # 専用アカウントで運用する SNS は、最適なもの1つにしぼる（2026-12-24・オーナー）
   dedicated_sns: instagram           # 専用アカウントで運用する SNS（2026-12-24・オーナー決定）。下の platforms は、いまの @gaku_ai_dev 側の一覧。専用アカウントを作ったら差し替える
-  decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド → KGI → KPI → 投稿の型（ここまで決定）→ ベンチマーク（その型の中で、Muse が調べる）→ 投稿文 → プロフィール → 誘導 → 頻度 → 記録の決まり（2026-12-24・オーナー）
+  decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド → KGI → KPI → 投稿の型 → ベンチマーク（ここまで決定。頻度も決定）→ 投稿文 → プロフィール → 誘導 → 頻度 → 記録の決まり（2026-12-24・オーナー）
   marketing_settings: docs/marketing/marketing_settings.md   # 先に決める土台。1項目ずつ決定中（🔒 が決定）
   role_split: 開発記録・作る話は @gaku_ai_dev 側、Moffy の世界観は専用アカウント側（2026-12-21・オーナー）
   shared_with_other_apps: true       # 同じアカウントで他アプリ（TSUZURU 等）の投稿も出る。Moffy の投稿は content_id で区別する
@@ -52,9 +52,13 @@ kpi:                                 # すべて仮置き。1か月後に実際�
   download_rate: 30%                 # App Store の初回ダウンロード÷タップ（期間の累計）。オーナーが月1回
 
 post_type: 日常型（休みの日や寝る前に、SNSや動画を見すぎてしまうあるある → 卵につながる → 最後に一言だけMoffy）   # 2026-12-24・オーナー決定。試して3週間後に見直す。見た目の型は marketing_settings.md §3
+benchmarks:                          # 2026-12-24・オーナー決定。数字は handoff/to-claude-code.md、真似るところは marketing_settings.md §3
+  - "@genkai_momochan"               # 短い一言と、短い投稿文
+  - "@manjuu.123"                    # モヤモヤを代弁する1行目と、誰向けかを書くプロフィール
+  - "@sakurakosan_kurashi"           # アラサーOLの暮らしの場面の選び方だけ
 posting:                             # 2026-12-24・オーナー決定。仮置き。くわしくは marketing_settings.md §3
   interval: 3日ごと（曜日は固定しない。どの曜日が伸びるかのデータをとるため）
-  time: 21時ごろで固定
+  time: 21時ごろで固定（12時ごろへの変更を、オーナーが Muse に確認中）
   first_post: 2027-01-10
   rule: 題材と曜日をセットにしない
 
