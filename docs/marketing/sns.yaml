@@ -52,5 +52,10 @@ kpi:                                 # すべて仮置き。1か月後に実際�
   download_rate: 30%                 # App Store の初回ダウンロード÷タップ（期間の累計）。オーナーが月1回
 
 post_type: 日常型（休みの日や寝る前に、SNSや動画を見すぎてしまうあるある → 卵につながる → 最後に一言だけMoffy）   # 2026-12-24・オーナー決定。試して3週間後に見直す。見た目の型は marketing_settings.md §3
+posting:                             # 2026-12-24・オーナー決定。仮置き。くわしくは marketing_settings.md §3
+  interval: 3日ごと（曜日は固定しない。どの曜日が伸びるかのデータをとるため）
+  time: 21時ごろで固定
+  first_post: 2027-01-10
+  rule: 題材と曜日をセットにしない
 
 content_id: 3桁の連番（001, 002, …）。posts/<content_id>/ と posts.csv の content_id を一致させる
