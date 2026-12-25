@@ -5,9 +5,10 @@ rulebook: docs/marketing/SNS_OPERATION_BRIEF.md   # 恒久ルール（禁止表�
 
 account:
   type: 個人開発者アカウント（「AIを使ってアプリ開発中」名義）。Moffy専用ではない
-  plan: Moffy専用アカウントを作る方針（2026-12-21・オーナー）。媒体は Instagram に決定（2026-12-24・オーナー）。ハンドルは moffy_app の予定（取れなければ moffyapp。プロフィール文は marketing_settings.md §3）。作ったら platforms の account をこちらに差し替える
+  plan: Moffy専用アカウントを作る方針（2026-12-21・オーナー）。媒体は Instagram に決定（2026-12-24・オーナー）。2026-12-25 に @moffy_app で登録済み（プロフィール文は marketing_settings.md §3）。platforms の一覧は、投稿を始める前に差し替える
   design_doc: docs/marketing/account_design.md   # 専用アカウントの設計案（2026-12-24）。オーナーの承認待ち。承認された項目から、このファイルに写す
   sns_count: 1                       # 専用アカウントで運用する SNS は、最適なもの1つにしぼる（2026-12-24・オーナー）
+  dedicated_handle: "@moffy_app"     # Moffy 専用（2026-12-25・オーナーが登録）
   dedicated_sns: instagram           # 専用アカウントで運用する SNS（2026-12-24・オーナー決定）。下の platforms は、いまの @gaku_ai_dev 側の一覧。専用アカウントを作ったら差し替える
   decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド → KGI → KPI → 投稿の型 → ベンチマーク → 投稿文 → プロフィール（ここまで決定。頻度も決定）→ 誘導 → 頻度 → 記録の決まり（2026-12-24・オーナー）
   marketing_settings: docs/marketing/marketing_settings.md   # 先に決める土台。1項目ずつ決定中（🔒 が決定）
