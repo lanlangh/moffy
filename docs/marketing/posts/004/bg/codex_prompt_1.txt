@@ -1,0 +1,17 @@
+You are helping produce background art for a short vertical animation. Use your built-in image generation tool (not code-drawn graphics, not web downloads). If image generation is unavailable in this session, say so plainly and stop without substituting anything else.
+
+Attached images:
+1. ref_egg.png - a white egg sitting in a woven straw nest. This is the hero prop that will be composited on top of your backgrounds later. Match ITS rendering style exactly: soft painterly children's-picture-book shading with gentle volume, a hand-drawn dark-brown (#4A3B2E) outline of even weight, warm light. Do NOT draw the egg or the nest in any output.
+2. ref_layout_wide.png, ref_layout_close.png, ref_layout_bed.png - rough layout and palette guides drawn in a flat style. Follow their composition and warm palette (cream #FBF4E6, dark brown #4A3B2E, orange #FF8A3D), but render in the richer style of ref_egg.png so that the egg will look like it belongs in the scene. Ignore the egg and the phone shown in these guides; do not draw them.
+
+Generate these three images, each portrait 1024x1536, and save them as PNG files in ./out/ :
+
+A) out/bg_close_morning.png - A small wooden side table seen straight-on from the front, standing against a plain warm cream wall in soft morning light. The table top is EMPTY (nothing on it). The top surface of the table is at about 52% of the image height measured from the top; the table is horizontally centered and about 82% of the image width; its two legs and one crossbar run down and off the bottom edge. The upper 40% of the image is calm, empty wall. A soft window-shaped patch of warm sunlight with a faint leafy branch shadow falls on the wall on the right side.
+
+B) out/bg_room_day.png - A cozy small bedroom in even, soft daylight (no strong cast shadows, no light beams, no glow; it will be relit digitally later). Upper-left wall: a window with short curtains; fill the window glass with flat pure light blue #7FD4FF and no scenery, so the glass can be keyed out. Directly below the window: the same small wooden side table, top EMPTY. Right side: a single bed seen from the side with a wooden headboard at the far right, a white pillow, and an orange blanket with soft white polka dots whose top surface is flat and EMPTY. On the wall between the window and the bed: a round wall clock face WITHOUT hands. Warm cream wall, wooden floor, a small oval rug in front. Keep all important objects within the central 84% of the width.
+
+C) out/bg_bed_close_day.png - A closer view in the same bedroom, even soft daylight: the wooden headboard and a large white pillow in the middle and right, the orange polka-dot blanket filling the lower 30% of the image as a flat EMPTY surface, and at the left edge the same wooden side table top (EMPTY) at about 58% of the image height. Warm cream wall above; keep the top 30% as plain wall.
+
+Rules for all images: no text, no letters, no numbers, no logos, no watermarks, no people, no hands, no animals, no characters, no phones, no eggs, no nests. Original designs only; do not imitate any existing artwork, brand or character. Keep the style, palette and furniture design consistent across all three images (same table, same bed, same blanket).
+
+After saving, list the files in ./out with their pixel sizes and stop. Do not create or modify any other files.

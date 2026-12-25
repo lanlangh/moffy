@@ -1,0 +1,26 @@
+You are producing more background art for the same short vertical animation as before. Use your built-in image generation tool (not code-drawn graphics, not web downloads, no placeholders). If image generation is unavailable in this session, say so plainly and stop without substituting anything else.
+
+Attached images:
+1. bg_room_day.png, bg_bed_close_day.png, bg_close_morning.png - three backgrounds made earlier for this project. The new images must match them EXACTLY in rendering style (soft storybook illustration, warm paper texture, hand-drawn dark-brown outlines of even weight, gentle shading), in furniture design (the same small wooden side table with a rounded top and one stretcher bar, the same wooden bed with an arched headboard and round finials, the same white pillow, the same orange blanket with cream polka dots, the same wooden window with cream curtains tied back, the same cream wall) and in colour.
+2. ref_layout_mid.png and ref_layout_bedclose.png - rough flat layout sketches that show ONLY where things go in images D and F. Do not copy their drawing style or their dark night lighting, and do not draw the phone, the egg, the nest or any text that appears in them. Use them for placement only.
+
+Generate three new portrait images, 1024x1536 each. All three are lit by even, flat, shadowless daylight (they will be relit digitally later): NO sunbeams, NO light patches, NO glow, NO cast shadows on the wall, NO leaf shadows. All table tops and the blanket surface are EMPTY.
+
+D) out/bg_mid_day.png - a view from the bed towards the window corner (same arrangement as ref_layout_mid.png).
+ - Upper left: the window (wooden frame with a cross bar, four panes), spanning about x 5%-58% and y 3%-38%. Fill every glass pane with perfectly flat solid light blue #7FD4FF (no gradient, no clouds, no reflections, no scenery) so the glass can be keyed out. Cream curtains tied back at both sides.
+ - Below the window: the small wooden side table seen from the front. Its top surface spans about x 4%-52% and sits at about y 58%-63%. Its legs go down behind the blanket.
+ - Right side: the bed's wooden headboard post with a round finial and the white pillow leaning on it, about x 62%-100% and y 33%-62%.
+ - Foreground: the orange polka-dot blanket fills the whole bottom of the picture from about y 66% downward, edge to edge, as a soft, gently rolling surface seen from close up (so its dots are larger than in bg_room_day.png).
+ - Wall: plain cream.
+
+E) out/bg_close_even.png - the same composition as bg_close_morning.png (front view of the small wooden side table against the cream wall; the table spans about x 3%-97%; its top surface at about 50%-62% of the height; legs and the stretcher bar below), BUT evenly lit: remove the sunlight patch and the leafy shadow completely. The wall is plain cream with only its paper texture, and the table top has no light patch on it.
+
+F) out/bg_bed_close2_day.png - like bg_bed_close_day.png, but composed so that the side table has more room (same arrangement as ref_layout_bedclose.png, which shows only the lower two thirds of the frame).
+ - Left: the small wooden side table, running off the left edge; its visible part spans x 0%-31% and its flat top surface sits at about y 55%-62%.
+ - Right: the bed's arched wooden headboard with round finials, spanning about x 36%-100% (it may run off the right edge), with the top of the headboard at about y 33%; the big white pillow stands upright against the headboard, spanning about x 42%-98% and y 45%-70%.
+ - Bottom: the orange polka-dot blanket fills the bottom 30% of the picture, edge to edge.
+ - Wall: plain cream; keep the upper 30% of the picture as empty wall.
+
+Rules for all images: no text, no letters, no numbers, no logos, no watermarks, no people, no hands, no animals, no characters, no phones, no eggs, no nests, no clock. Original designs only; do not imitate any existing artwork, brand or character.
+
+Save each image as a PNG at the path given above (under the current directory). After saving, list the files in ./out with their pixel sizes and stop. Do not create or modify any other files.

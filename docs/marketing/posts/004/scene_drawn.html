@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>Moffy #004 あと1本（背景も図形で描いた、前の版）</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #000; width: 1080px; height: 1920px; overflow: hidden; }
+  #frame { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; overflow: hidden; isolation: isolate; background: #3A2E24; }
+  #paper { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; mix-blend-mode: soft-light; opacity: .5; pointer-events: none; }
+  #safe { position: absolute; left: 0; top: 0; width: 1080px; height: 1920px; pointer-events: none; display: none; }
+  svg { display: block; }
+  img { display: block; }
+</style>
+</head>
+<body>
+<!-- 形の定義：切り紙のふちのゆらぎ、色のぼかし、模様 -->
+<svg width="0" height="0" style="position:absolute">
+  <defs>
+    <filter id="rough" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.022" numOctaves="2" seed="4" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="6" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="roughS" x="-5%" y="-5%" width="110%" height="110%" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency="0.04" numOctaves="2" seed="9" result="n"/>
+      <feDisplacementMap in="SourceGraphic" in2="n" scale="3.2" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <radialGradient id="gPillow" cx="36%" cy="28%" r="85%">
+      <stop offset="0" stop-color="#FFFEFB"/><stop offset="0.55" stop-color="#F9F0DF"/><stop offset="1" stop-color="#E4D4B8"/>
+    </radialGradient>
+    <linearGradient id="gBlanket" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FF9C55"/><stop offset="0.18" stop-color="#FF8A3D"/><stop offset="1" stop-color="#EC7325"/>
+    </linearGradient>
+    <pattern id="pDots" width="168" height="150" patternUnits="userSpaceOnUse">
+      <circle cx="42" cy="38" r="16" fill="#FFB884"/><circle cx="126" cy="113" r="16" fill="#FFB884"/>
+    </pattern>
+    <linearGradient id="gWood" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#EDCF9B"/><stop offset="1" stop-color="#D8AF72"/>
+    </linearGradient>
+    <linearGradient id="gWoodDark" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#C99B5F"/><stop offset="1" stop-color="#B98A50"/>
+    </linearGradient>
+    <linearGradient id="gHead" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#E0AE73"/><stop offset="1" stop-color="#CF9B60"/>
+    </linearGradient>
+    <linearGradient id="gCurtain" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFDDB4"/><stop offset="0.5" stop-color="#FFCB94"/><stop offset="1" stop-color="#FFDDB4"/>
+    </linearGradient>
+  </defs>
+</svg>
+
+<div id="frame">
+  <div id="paper"></div>
+  <div id="safe"></div>
+</div>
+
+<script src="timing.js"></script>
+<script src="kit.js"></script>
+<script src="scene_drawn.js"></script>
+</body>
+</html>
