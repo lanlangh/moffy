@@ -57,7 +57,8 @@ void main() {
     await tester.pump(); // FutureProvider（offerings）解決
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('プレミアム'), findsOneWidget); // AppBar タイトル
-    // 空状態の文言（プラン準備中）が出る（5状態の空が成立）。
-    expect(find.text('プランを準備中です'), findsOneWidget);
+    // 空状態の文言が出る（5状態の空が成立）。画面に「準備中」とは書かない。
+    expect(find.text('いまはプランを表示できません'), findsOneWidget);
+    expect(find.textContaining('準備中'), findsNothing);
   });
 }

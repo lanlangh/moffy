@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 
 import '../../features/collection/presentation/collection_screen.dart';
+import '../../features/eggs/presentation/egg_odds_screen.dart';
 import '../../features/eggs/presentation/eggs_screen.dart';
 import '../../features/home/presentation/home_screen.dart';
 import '../../features/menu/presentation/menu_screen.dart';
@@ -153,6 +154,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         name: PaywallScreen.routeName,
         builder: (context, state) =>
             PaywallScreen(source: state.uri.queryParameters['source']),
+      ),
+      // 提供割合（たまごのレア度の割合・Mofi の割合・色違い）。課金画面と
+      // 「たまごを手に入れる」シートから push。?source= で開いた場所を受け取る。
+      GoRoute(
+        path: EggOddsScreen.routePath,
+        name: EggOddsScreen.routeName,
+        builder: (context, state) =>
+            EggOddsScreen(source: state.uri.queryParameters['source']),
       ),
     ],
     errorBuilder: (context, state) => Scaffold(

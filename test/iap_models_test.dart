@@ -135,11 +135,17 @@ void main() {
       expect(hasPremiumEgg, PremiumEntitlements.premiumUnlocksPremiumEgg);
     });
 
-    test('v1.0 は未実装のプレミアム卵/限定Mofiを宣伝しない（誇大表示・3.1.2 回避）', () {
-      // 付与機構/限定個体が未実装のため off に固定。再有効化は「実装」とセットで行う
-      // （このテストが誤って未実装特典を宣伝する状態への回帰を防ぐ / 磨き込み②）。
-      expect(PremiumEntitlements.premiumUnlocksPremiumEgg, isFalse);
+    test('1.4.0: プレミアムたまごは実装済みなので宣伝する／限定Mofiは未実装なので宣伝しない', () {
+      // プレミアムたまご便（migration 0020）はサーバーが実際に配るので on。
+      // 限定個体は未実装のため off に固定。再有効化は「実装」とセットで行う
+      // （このテストが誤って未実装特典を宣伝する状態への回帰を防ぐ / 誇大表示・3.1.2 回避）。
+      expect(PremiumEntitlements.premiumUnlocksPremiumEgg, isTrue);
       expect(PremiumEntitlements.premiumUnlocksExclusiveMofi, isFalse);
+    });
+
+    test('プレミアムたまごの特典は先頭に出る（いちばん大きい特典）', () {
+      expect(benefitsWithAds.first.kind, PremiumBenefitKind.premiumEgg);
+      expect(benefitsNoAds.first.kind, PremiumBenefitKind.premiumEgg);
     });
 
     test('詳細分析（v1.1送り）は宣伝しない＝特典に含めない', () {
@@ -153,10 +159,14 @@ void main() {
         benefitsWithAds.any((b) => b.kind == PremiumBenefitKind.adFree),
         isTrue,
       );
-      // v1.0 で実際に列挙される特典 = 保管枠 + 広告削除 のみ（実提供のもの）。
+      // 実際に列挙される特典 = プレミアムたまご + 保管枠 + 広告削除 のみ（実提供のもの）。
       expect(
         benefitsWithAds.map((b) => b.kind).toSet(),
-        {PremiumBenefitKind.storage, PremiumBenefitKind.adFree},
+        {
+          PremiumBenefitKind.premiumEgg,
+          PremiumBenefitKind.storage,
+          PremiumBenefitKind.adFree,
+        },
       );
     });
 
@@ -167,10 +177,10 @@ void main() {
         benefitsNoAds.any((b) => b.kind == PremiumBenefitKind.adFree),
         isFalse,
       );
-      // iOS/Web で実際に列挙される特典 = 保管枠のみ（広告削除を謳わない）。
+      // iOS/Web で実際に列挙される特典 = プレミアムたまご + 保管枠（広告削除を謳わない）。
       expect(
         benefitsNoAds.map((b) => b.kind).toSet(),
-        {PremiumBenefitKind.storage},
+        {PremiumBenefitKind.premiumEgg, PremiumBenefitKind.storage},
       );
     });
   });

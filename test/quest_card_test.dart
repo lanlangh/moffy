@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:moffy/core/theme/app_theme.dart';
 import 'package:moffy/core/theme/tokens.dart';
 import 'package:moffy/core/widgets/common_widgets.dart';
 import 'package:moffy/features/quests/domain/quest_models.dart';
@@ -70,5 +71,36 @@ void main() {
     expect(find.text('受け取る'), findsOneWidget);
     expect(bar(tester).value, 1.0);
     expect(bar(tester).fillColor, AppColors.success);
+  });
+
+  // アプリのテーマは ElevatedButton の最小幅を「横いっぱい」にしている（app_theme.dart）。
+  // 受取ボタンは横並び（Row）の中にあるので、幅を決め直さないとボタンが描かれず、押せない。
+  // 1.3.0 まではこの状態だった（Web プレビューで、達成済みの行にボタンが出ないことを確認）。
+  // ほかのテストは素の MaterialApp で描くので気づけない。ここだけアプリのテーマで描く。
+  testWidgets('達成・未受取: アプリのテーマでも「受け取る」が描かれて押せる', (tester) async {
+    var claimed = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: QuestCard(
+            quest: appUnder(used: 8, completed: true),
+            onClaim: () => claimed++,
+            claiming: false,
+          ),
+        ),
+      ),
+    );
+
+    final button = find.widgetWithText(ElevatedButton, '受け取る');
+    expect(button, findsOneWidget);
+    final size = tester.getSize(button);
+    final cardWidth = tester.getSize(find.byType(QuestCard)).width;
+    expect(size.width.isFinite, isTrue);
+    expect(size.width, lessThan(cardWidth / 2)); // 横いっぱいではなく、文字に合った幅
+    expect(size.height, greaterThanOrEqualTo(48)); // 指で押しやすい高さは保つ
+
+    await tester.tap(button);
+    expect(claimed, 1);
   });
 }

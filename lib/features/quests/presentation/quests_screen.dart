@@ -7,6 +7,7 @@ import '../../../core/theme/tokens.dart';
 import '../../../core/widgets/state_views.dart';
 import '../domain/quest_models.dart';
 import 'quests_controller.dart';
+import 'widgets/egg_stamp_card.dart';
 import 'widgets/quest_card.dart';
 import 'widgets/streak_header.dart';
 
@@ -42,7 +43,7 @@ class _QuestsScreenState extends ConsumerState<QuestsScreen> {
         top: false,
         child: async.when(
           loading: () =>
-              const Center(child: NestSkeleton(label: '今日のクエスト準備中')),
+              const Center(child: NestSkeleton(label: '今日のクエストを読み込んでいます')),
           error: (e, _) => ErrorView(
             message: 'クエストの読み込みに失敗しました。通信環境を確認してもう一度お試しください。',
             onRetry: controller.refresh,
@@ -100,7 +101,7 @@ class _QuestsBody extends StatelessWidget {
           const Expanded(
             child: EmptyState(
               icon: Icons.flag_outlined,
-              message: '今日のクエストを準備中',
+              message: '今日のクエストはまだ届いていません',
               subMessage: 'もう少しでデイリー/ウィークリークエストが届きます。',
             ),
           ),
@@ -121,6 +122,9 @@ class _QuestsBody extends StatelessWidget {
               children: [
                 // ストリークヘッダ（連続日数 + 倍率 / S14）。
                 StreakHeader(streak: state.streak),
+                const SizedBox(height: AppSpace.md),
+                // たまごスタンプ（◎か○の日に1個。そろうと、たまごが自動で届く）。
+                const EggStampCard(),
                 const SizedBox(height: AppSpace.xl),
 
                 // 全クリア時の祝福（空状態の一種 / SCREEN_FLOWS §5）。

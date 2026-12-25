@@ -1,10 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/constants/egg_supply.dart';
 import '../../../core/constants/remote_config.dart';
 import '../../../core/observability/analytics_events.dart';
 import '../../../core/observability/observability_providers.dart';
 import '../../../core/sync/connectivity_provider.dart';
 import '../../../core/sync/day_finalized_tick.dart';
+import '../../../core/sync/egg_arrival_notice.dart';
 import '../data/egg_repository.dart';
 import '../domain/egg_models.dart';
 
@@ -43,6 +45,17 @@ class EggsController extends AsyncNotifier<EggsState> {
         if (res.isFirstEver) {
           ref.read(analyticsProvider).capture(AnalyticsEvents.firstEggGranted);
         }
+        // 0020: 孵化したことのある人には、ここで「はじめの補充」が届くことがある。
+        if (res.welcomeEggs > 0) {
+          ref.read(analyticsProvider).capture(
+            AnalyticsEvents.eggAcquired,
+            properties: {
+              AnalyticsProps.eggSource: EggSources.welcome,
+              AnalyticsProps.count: res.welcomeEggs,
+            },
+          );
+          ref.read(eggArrivalNoticeProvider.notifier).state += res.welcomeEggs;
+        }
         state = await repo.loadEggs(params);
       }
     }
@@ -54,15 +67,31 @@ class EggsController extends AsyncNotifier<EggsState> {
     state = await AsyncValue.guard(_load);
   }
 
-  /// アクティブ卵（加点対象 / S6: 1枠のみ）を切り替える。
+  /// メインの卵（ホームに出す卵 / 1個だけ）を切り替える。
+  ///
+  /// 育成枠の卵はどれも毎日育つ（migration 0020）。切り替わるのは「ホームに出す卵」だけ。
   Future<void> setActive(String eggId) async {
     await ref.read(eggRepositoryProvider).setActiveEgg(eggId);
     await refresh();
   }
 
   /// 育成枠の卵を保管枠へ戻す（枠を空ける / S6）。
+  ///
+  /// 戻したのがメインの卵（ホームに出ている卵）なら、残っている育成枠の卵を代わりの
+  /// メインにする（[EggsState.nextMainAfterStoring]）。ホームはメインの卵を出すので、
+  /// 育成枠に卵があるのにホームが空になる状態を作らない。
   Future<void> moveToStorage(String eggId) async {
-    await ref.read(eggRepositoryProvider).moveToStorage(eggId);
+    final next = state.valueOrNull?.nextMainAfterStoring(eggId);
+    final repo = ref.read(eggRepositoryProvider);
+    await repo.moveToStorage(eggId);
+    if (next != null) {
+      try {
+        await repo.setActiveEgg(next.id);
+      } catch (_) {
+        // 保管庫へ戻す操作そのものは終わっている。メインは、たまごタブの
+        // 「ホームに表示する」で選び直せるので、ここでは失敗を知らせない。
+      }
+    }
     await refresh();
   }
 

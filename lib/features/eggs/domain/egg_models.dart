@@ -10,6 +10,7 @@ library;
 import '../../../core/constants/economy.dart';
 import '../../../core/widgets/egg_art.dart';
 import '../../collection/domain/mofi_models.dart';
+import 'egg_supply_models.dart';
 
 /// 卵レアリティ（migration: egg_rarity enum / §4-4）。
 enum EggRarity {
@@ -147,10 +148,14 @@ class Egg {
   /// 育成枠スロット番号（1..3 / incubating のとき）。保管枠は null。
   final int? slotIndex;
 
-  /// このユーザーで「いま加点される」アクティブ卵か（S6: 加点は1枠のみ）。
+  /// メインの卵（ホームに出ている卵）か。育成枠の中で最大1個。
+  ///
+  /// 0020 から、育成枠（枠番号 1〜3）の卵は**どれも毎日育つ**。この値は
+  /// 「どの卵をホームに出すか」だけを表す（以前は「加点される卵」を表していた）。
   final bool isActive;
 
-  /// 入手元（'starter' / 'quest' / 'premium' / 'standard'）。
+  /// 入手元（[EggSources]: 'starter' / 'quest' / 'stamp' / 'welcome' / 'premium'。
+  /// 0020 より前の行は 'standard'）。
   final String acquiredSource;
 
   const Egg({
@@ -162,6 +167,12 @@ class Egg {
     required this.isActive,
     required this.acquiredSource,
   });
+
+  /// プレミアムたまご（たまご便・ジェム交換で手に入れた卵）か。
+  ///
+  /// 目印を出すためだけに使う。レア度の割合が違うのはサーバーの抽選で、
+  /// 白い卵（S1）のあいだはレア度そのものは隠したままにする。
+  bool get isPremiumEgg => acquiredSource == EggSources.premium;
 
   /// 成長段階（しきい値SSOT経由）。
   EggGrowthStage stage(EconomyParams params) =>
@@ -256,11 +267,15 @@ class HatchResult {
   /// 孵化元の卵ID（演出と整合確認用）。
   final String fromEggId;
 
+  /// この孵化のあとにサーバーが届けた「はじめの補充」のたまごの数（0020 / 無ければ 0）。
+  final int welcomeEggs;
+
   const HatchResult({
     required this.species,
     required this.isShiny,
     required this.isNewDexEntry,
     required this.fromEggId,
+    this.welcomeEggs = 0,
   });
 
   factory HatchResult.fromJson(Map<String, Object?> j) {
@@ -292,6 +307,7 @@ class HatchResult {
       isShiny: j['is_shiny'] == true,
       isNewDexEntry: j['is_new_dex_entry'] == true,
       fromEggId: j['from_egg_id']! as String,
+      welcomeEggs: (j['welcome_eggs'] as num?)?.toInt() ?? 0,
     );
   }
 }
@@ -321,7 +337,7 @@ class EggsState {
     required this.params,
   });
 
-  /// 現在のアクティブ卵（加点対象 / S6: 最大1個）。無ければ null。
+  /// メインの卵（ホームに出ている卵 / 最大1個）。無ければ null。
   Egg? get activeEgg {
     for (final e in incubatorSlots) {
       if (e != null && e.isActive) return e;
@@ -332,8 +348,27 @@ class EggsState {
   /// 育成枠が全て空（空枠誘導 / §5-2 空状態）。
   bool get hasNoIncubating => incubatorSlots.every((e) => e == null);
 
-  /// 卵を1つも持っていない（保管も育成も空 → クエスト誘導 / SCREEN_FLOWS §3）。
+  /// 卵を1つも持っていない（保管も育成も空 → たまごの入手へ誘導 / SCREEN_FLOWS §3）。
   bool get isCompletelyEmpty => hasNoIncubating && storage.isEmpty;
+
+  /// 育成枠に空きがあるか（保管庫の卵を入れられる）。
+  bool get hasEmptySlot => firstEmptySlotIndex != null;
+
+  /// [eggId] の卵を保管庫へ戻したあと、代わりにメインにする卵（無ければ null）。
+  ///
+  /// 戻すのがメインの卵（ホームに出ている卵）のときだけ、残っている育成枠の卵のうち
+  /// 枠番号が一番小さいものを返す。メイン以外を戻すとき・ほかに卵が無いときは null。
+  /// サーバーの孵化（`fn_hatch_egg`）と同じ決め方にそろえてある。
+  Egg? nextMainAfterStoring(String eggId) {
+    final isMain = incubatorSlots.any(
+      (e) => e != null && e.id == eggId && e.isActive,
+    );
+    if (!isMain) return null;
+    for (final e in incubatorSlots) {
+      if (e != null && e.id != eggId) return e;
+    }
+    return null;
+  }
 
   /// 育成枠の総数（=3）。
   int get slotCount => incubatorSlots.length;
