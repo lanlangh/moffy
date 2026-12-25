@@ -4,31 +4,34 @@ sns_folder: docs/marketing/          # marketing/sns/ ではなく、既存の�
 rulebook: docs/marketing/SNS_OPERATION_BRIEF.md   # 恒久ルール（禁止表現・媒体別の流儀・画像ルール）の本体
 
 account:
-  type: 個人開発者アカウント（「AIを使ってアプリ開発中」名義）。Moffy専用ではない
-  plan: Moffy専用アカウントを作る方針（2026-12-21・オーナー）。媒体は Instagram に決定（2026-12-24・オーナー）。2026-12-25 に @moffy_app で登録済み（プロフィール文は marketing_settings.md §3）。platforms の一覧は、投稿を始める前に差し替える
-  design_doc: docs/marketing/account_design.md   # 専用アカウントの設計案（2026-12-24）。オーナーの承認待ち。承認された項目から、このファイルに写す
+  type: Moffy専用の公式アカウント（2026-12-25〜）。前の個人開発者アカウントは下の personal_account
+  plan: Moffy専用アカウントを作る方針（2026-12-21・オーナー）。媒体は Instagram に決定（2026-12-24・オーナー）。2026-12-25 に @moffy_app で登録済み（プロフィール文は marketing_settings.md §3）。platforms は 2026-12-25 に差し替え済み
+  design_doc: docs/marketing/account_design.md   # 専用アカウントの設計案（2026-12-24）。最初の案。名前・投稿・KPI などは marketing_settings.md が正。法務メモ（§12）と出どころ（§15）は使える
   sns_count: 1                       # 専用アカウントで運用する SNS は、最適なもの1つにしぼる（2026-12-24・オーナー）
   dedicated_handle: "@moffy_app"     # Moffy 専用（2026-12-25・オーナーが登録）
-  dedicated_sns: instagram           # 専用アカウントで運用する SNS（2026-12-24・オーナー決定）。下の platforms は、いまの @gaku_ai_dev 側の一覧。専用アカウントを作ったら差し替える
-  decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド → KGI → KPI → 投稿の型 → ベンチマーク → 投稿文 → プロフィール → 誘導 → 頻度 → 記録の決まり。すべて決定、投稿の時刻だけ確認中（2026-12-24・オーナー）
-  marketing_settings: docs/marketing/marketing_settings.md   # 先に決める土台。1項目ずつ決定中（🔒 が決定）
+  dedicated_sns: instagram           # 専用アカウントで運用する SNS（2026-12-24・オーナー決定）
+  decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド → KGI → KPI → 投稿の型 → ベンチマーク → 投稿文 → プロフィール → 誘導 → 頻度 → 記録の決まり。すべて決定（2026-12-25・オーナー）
+  marketing_settings: docs/marketing/marketing_settings.md   # 決めたことの正本（§3 の 🔒）
   role_split: 開発記録・作る話は @gaku_ai_dev 側、Moffy の世界観は専用アカウント側（2026-12-21・オーナー）
-  shared_with_other_apps: true       # 同じアカウントで他アプリ（TSUZURU 等）の投稿も出る。Moffy の投稿は content_id で区別する
-  profile_link: litlink（複数アプリのメニュー）
-  history: Xは過去に宣伝の連投でBAN歴あり／コメントにURLを置いてBAN
-  known_handle: "@gaku_ai_dev"     # 宣伝投稿の実績があるアカウント（sns_book_notes.md）。下の各媒体でも同じハンドルかは未確認
+  shared_with_other_apps: false
+  profile_link: ストアへの直リンク2本（iPhone版は ct=ig_profile つき・Android版）。URL は marketing_settings.md §3
+  history: Xは過去に宣伝の連投でBAN歴あり／コメントにURLを置いてBAN（個人アカウントの話）
 
 platforms:
   - id: instagram
+    format: リール（Gemini の動画。曲を重ね、読み上げはオーナーが CapCut で付ける。静止画1枚は不可）
+    account: "@moffy_app"
+
+personal_account:                    # @gaku_ai_dev（「AIを使ってアプリ開発中」名義・他アプリと共用・プロフィールは litlink）。開発の話はこちら。専用アカウントの数字と混ぜない。#001 の数字はこちらのもの
+  handle: "@gaku_ai_dev"             # 下の各媒体でも同じハンドルかは未確認
+  platforms:
+  - id: instagram
     format: リール（静止画1枚は不可。GPT生成画像を最大4枚並べる＋音源）
-    account: TBD                     # 要確認：アカウント名
   - id: threads
     format: 画像1枚（4:5）＋本文
     topic: デジタルデトックス         # トピックは1つだけ。アカウント単位でジャンル判定されるので変えない
-    account: TBD
   - id: x
     format: 画像1枚（4:5）＋本文（日本語140字以内）
-    account: TBD
     rules: 本文にもリプライにもURLを置かない
 not_used: [tiktok, youtube]          # 2026-08-17 時点のオーナー指示。追加したらここを更新する
 
@@ -64,7 +67,7 @@ benchmarks:                          # 2026-12-24・オーナー決定。数字�
   - "@sakurakosan_kurashi"           # アラサーOLの暮らしの場面の選び方だけ
 posting:                             # 2026-12-24・オーナー決定。仮置き。くわしくは marketing_settings.md §3
   interval: 3日ごと（曜日は固定しない。どの曜日が伸びるかのデータをとるため）
-  time: 21時ごろで固定（12時ごろへの変更を、オーナーが Muse に確認中）
+  time: 21時ごろで固定（2026-12-25・Muse の調査を受けて確定）
   first_post: 2027-01-10
   rule: 題材と曜日をセットにしない
 
