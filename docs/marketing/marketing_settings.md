@@ -290,7 +290,20 @@ SNSを見ない時間で、卵が育つよ
 
 - アイコン：アプリのアイコンと同じ絵（大きい版は `ios/Runner/Assets.xcassets/AppIcon.appiconset/Icon-App-1024x1024@1x.png`、小さい版は `docs/store/store_icon_512.png`）。丸く切り抜いても、卵と巣は欠けない。
 - ハイライト：最初は作らない。1か月後の見直しで、変える候補の1つにする。
-- リンク：⑫で決める。
+- リンク（2本。iPhone 版を先に置く。どう誘導するかは⑫で決める）
+
+iPhone版
+```
+https://apps.apple.com/jp/app/apple-store/id6785691850?pt=128894731&ct=ig_profile&mt=8
+```
+
+Android版
+```
+https://play.google.com/store/apps/details?id=com.moffy.app&referrer=utm_source%3Dinstagram%26utm_medium%3Dsocial%26utm_campaign%3Dig_profile
+```
+
+  - `pt=128894731` は、2026-12-25 にオーナーが App Store Connect の Moffy の画面で確認した（TSUZURU と同じ番号）。
+  - App Store Connect が作るリンクには `/jp/` が入っていない。そのままだと、2026-12-25 にこのパソコンから開いたとき「ページが見つかりません」（404）になった。**必ず `/jp/` の入った上の形を使う**（こちらは開けた）。
 
 **どのように決まったか**
 
