@@ -10,7 +10,7 @@ account:
   sns_count: 1                       # 専用アカウントで運用する SNS は、最適なもの1つにしぼる（2026-12-24・オーナー）
   dedicated_handle: "@moffy_app"     # Moffy 専用（2026-12-25・オーナーが登録）
   dedicated_sns: instagram           # 専用アカウントで運用する SNS（2026-12-24・オーナー決定）。下の platforms は、いまの @gaku_ai_dev 側の一覧。専用アカウントを作ったら差し替える
-  decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド → KGI → KPI → 投稿の型 → ベンチマーク → 投稿文 → プロフィール → 誘導 → 頻度（ここまで決定。時刻は確認中） → 記録の決まり（2026-12-24・オーナー）
+  decision_order: ターゲット → ペルソナ → SNS → 目的 → フロント・バックエンド → KGI → KPI → 投稿の型 → ベンチマーク → 投稿文 → プロフィール → 誘導 → 頻度 → 記録の決まり。すべて決定、投稿の時刻だけ確認中（2026-12-24・オーナー）
   marketing_settings: docs/marketing/marketing_settings.md   # 先に決める土台。1項目ずつ決定中（🔒 が決定）
   role_split: 開発記録・作る話は @gaku_ai_dev 側、Moffy の世界観は専用アカウント側（2026-12-21・オーナー）
   shared_with_other_apps: true       # 同じアカウントで他アプリ（TSUZURU 等）の投稿も出る。Moffy の投稿は content_id で区別する
@@ -52,7 +52,7 @@ kpi:                                 # すべて仮置き。1か月後に実際�
   link_tap_rate: 15%                 # タップ÷アクセス（直近28日の合計）。Muse
   download_rate: 30%                 # App Store の初回ダウンロード÷タップ（期間の累計）。オーナーが月1回
 
-post_type: 日常型（休みの日や寝る前に、SNSや動画を見すぎてしまうあるある → 卵につながる → 最後に一言だけMoffy）   # 2026-12-24・オーナー決定。試して3週間後に見直す。見た目の型は marketing_settings.md §3
+post_type: 日常型（休みの日や寝る前に、SNSや動画を見すぎてしまうあるある → 卵につながる → 最後に一言だけMoffy）   # 2026-12-24・オーナー決定。判断の日と線は下の review。見た目の型は marketing_settings.md §3
 caption:                             # 2026-12-24・オーナー決定。全文は marketing_settings.md §3
   tone: 友達のような話し方。返信とお知らせだけは「です・ます」
   length: 1行目15字以内、タグを除いて80字まで
@@ -67,5 +67,12 @@ posting:                             # 2026-12-24・オーナー決定。仮置�
   time: 21時ごろで固定（12時ごろへの変更を、オーナーが Muse に確認中）
   first_post: 2027-01-10
   rule: 題材と曜日をセットにしない
+
+review:                              # 2026-12-25・オーナー決定。全文は marketing_settings.md §3「記録と判断の決まり」
+  checkpoints: 24時間後・72時間後・7日後（Muse）。途中の数字は眺めるだけ
+  first: 2027-02-05                  # 1〜7本目の平均リーチ（7日後）。170以上=続ける／50以上170未満=保留（最初の1秒だけ変える）／50未満=別の型
+  second: 2027-03-03                 # 8〜15本目の平均リーチ。170以上=続ける／170未満=別の型。2回とも50未満なら TikTok も考える
+  kgi_check: 2027-04-03
+  line_update: 線も判断の日ごとに見直す。新しい線は次の回から使い、その回の結果を見たあとでその回の線は動かさない
 
 content_id: 3桁の連番（001, 002, …）。posts/<content_id>/ と posts.csv の content_id を一致させる
