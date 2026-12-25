@@ -1,0 +1,57 @@
+name: DB Keepalive
+
+# 本番 Supabase（moffy-prod / 無料プラン）が「利用が少ない」と判定されて
+# 自動で一時停止されるのを防ぐ。**読むだけ**で、書き込みは一切しない。
+#
+# なぜ要るか（2026-12-25）:
+#   Supabase から一時停止の予告メールが届いた。無料プランは直近7日間の DB 利用が少ないと止まる。
+#   止まると、新規の人は匿名サインインできず、既存の人もポイント・図鑑を読み書きできない。
+#   公式の目安は「1日に数回のリクエスト」（保証ではない。確実に防ぐ手段は Pro プランのみ）。
+#   https://supabase.com/docs/guides/platform/free-project-pausing
+#
+# 読むのは誰でも読める設定・マスタ表だけ（0001_init.sql の master_*_read）。個人のデータには触れない。
+#
+# 失敗したら GitHub から通知メールが届く＝サーバー停止の検知も兼ねる。
+# ⚠️ 公開リポジトリの定期実行は、60日間リポジトリに動きが無いと GitHub が自動で止める。
+# Pro プランにしたらこのファイルは不要（消してよい）。
+
+on:
+  schedule:
+    # 4時間ごと。毎時0分は混み合って遅れやすいので避ける。
+    - cron: '17 */4 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Read public master tables
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::SUPABASE_URL / SUPABASE_ANON_KEY secret が未設定です。"
+            exit 1
+          fi
+          for table in app_config quest_definitions mofi_species; do
+            # 無料プランは一過性の 504 があるため、少し待って再試行してから失敗にする。
+            # 応答はファイルに受ける（標準出力だと、再試行前の失敗応答とつながってしまう）。
+            curl -sS --fail-with-body --max-time 30 -o body.json \
+              --retry 4 --retry-delay 20 --retry-all-errors \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              "$SUPABASE_URL/rest/v1/$table?select=*&limit=1" || {
+              echo "::error::$table を読めません。Supabase が一時停止していないか管理画面を確認してください。"
+              cat body.json || true
+              exit 1
+            }
+            # 200 でも空なら DB の中身を読めていない（権限の変更など）。
+            if [ "$(jq length body.json)" != "1" ]; then
+              echo "::error::$table の応答が想定外です。"
+              exit 1
+            fi
+            echo "✅ $table"
+          done
