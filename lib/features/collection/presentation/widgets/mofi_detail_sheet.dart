@@ -7,6 +7,26 @@ import '../../../../core/widgets/world_stage.dart';
 import '../../../eggs/presentation/egg_visuals.dart';
 import '../../domain/mofi_models.dart';
 
+/// Mofi の詳細シートを開く（図鑑とホームの広場から共通で使う）。
+///
+/// 下のタブや広告の上ではなく画面全体に重ね、ステータスバーの下から出す
+/// （タブの上に出すと高さの上限が効かず、iPhone で「閉じる」が隠れた）。
+/// 上に閉じられる余白を必ず残す（全面に広がると iPhone で閉じられなくなる）。
+Future<void> showMofiDetailSheet(
+  BuildContext context, {
+  required MofiDexEntry entry,
+  required int stage2Count,
+}) =>
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      constraints: detailSheetConstraints(context),
+      builder: (_) => MofiDetailSheet(entry: entry, stage2Count: stage2Count),
+    );
+
 /// Mofi詳細シート（SCREEN_FLOWS §4 / 要件: 名前・レア・種族・発見日時・色違い有無）。
 /// 未発見は項目を伏せ、「卵を育てて見つけよう」を案内する。
 class MofiDetailSheet extends StatefulWidget {
