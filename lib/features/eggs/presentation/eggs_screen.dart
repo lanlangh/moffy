@@ -52,9 +52,10 @@ class EggsScreen extends ConsumerWidget {
 
     return Scaffold(
       backgroundColor: AppColors.bg,
-      appBar: AppBar(title: const Text('たまご')),
+      // 上部の見出し（AppBar「たまご」）は置かない。下タブの名前と同じで
+      // 重複するため（2026-12-04 オーナー指摘）。AppBar が担っていた
+      // ステータスバー分の余白は、下の SafeArea(top: true) で確保する。
       body: SafeArea(
-        top: false,
         child: async.when(
           // 表示中のデータがあれば、再読込のあいだもそれを出し続ける。
           // 既定（false）だと refresh() の `state = loading` でスケルトンに差し替わり、
