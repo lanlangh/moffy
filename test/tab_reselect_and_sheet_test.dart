@@ -95,6 +95,22 @@ void main() {
       expect(find.byType(EggDetailSheet), findsOneWidget);
     }
 
+    testWidgets('上部の見出しが無くても、画面の中身がステータスバーと重ならない',
+        (tester) async {
+      await pumpEggsInShell(tester);
+      // シートは閉じて、たまご画面そのものを確かめる。
+      await tester.tap(find.byTooltip('閉じる'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 600));
+
+      // 見出し（AppBar「たまご」）は無い。「たまご」は下タブの名前だけ。
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.text(AppTab.eggs.label), findsOneWidget);
+      // 先頭の「育成枠」はステータスバー(47)より下から始まる。
+      final top = tester.getTopLeft(find.text('育成枠')).dy;
+      expect(top, greaterThanOrEqualTo(47));
+    });
+
     testWidgets('タブとステータスバーがあっても、上に余白が残り「閉じる」が隠れない',
         (tester) async {
       await pumpEggsInShell(tester);
