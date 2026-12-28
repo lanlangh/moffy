@@ -59,6 +59,18 @@ class MockCollectionRepository implements CollectionRepository {
       'slime_05:shiny': 3,
     };
 
+    // プレビュー専用: URL に ?mofi=0 / ?mofi=3 などを付けると、発見済みを新しい順に
+    // その数だけに絞る（ホームの広場の「0匹・少数」の見た目を Web で確かめるため）。
+    // アプリ（iOS/Android）では URL に問い合わせ文字列が無いので何も起きない。
+    final limit = int.tryParse(Uri.base.queryParameters['mofi'] ?? '');
+    if (limit != null) {
+      final newest = discovered.entries.toList()
+        ..sort((a, b) => b.value.compareTo(a.value));
+      discovered
+        ..clear()
+        ..addEntries(newest.take(limit.clamp(0, newest.length)));
+    }
+
     final entries = _buildAllEntries(discovered, counts);
 
     return CollectionState(
