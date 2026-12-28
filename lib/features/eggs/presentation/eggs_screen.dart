@@ -10,10 +10,13 @@ import '../../../core/navigation/tab_scroll.dart';
 import '../../../core/config/env.dart';
 import '../../../core/constants/economy.dart';
 import '../../../core/constants/pricing.dart';
+import '../../../core/error/failure.dart';
 import '../../../core/iap/iap_providers.dart';
 import '../../../core/navigation/app_tab.dart';
 import '../../../core/observability/analytics_events.dart';
 import '../../../core/observability/observability_providers.dart';
+import '../../../core/sync/connectivity_provider.dart';
+import '../../../core/sync/egg_arrival_notice.dart';
 import '../../../core/theme/tokens.dart';
 import '../../../core/widgets/common_widgets.dart';
 import '../../../core/widgets/egg_art.dart';
@@ -25,15 +28,23 @@ import '../../collection/presentation/collection_controller.dart';
 import '../../paywall/presentation/paywall_screen.dart';
 import '../data/hatch_share_service.dart';
 import '../domain/egg_models.dart';
+import '../domain/egg_supply_models.dart';
+import 'egg_odds_screen.dart';
+import 'egg_supply_controller.dart';
 import 'eggs_controller.dart';
 import 'egg_visuals.dart';
 import 'pending_hatch_provider.dart';
 import 'widgets/egg_detail_sheet.dart';
+import 'widgets/egg_supply_widgets.dart';
+import 'widgets/get_egg_sheet.dart';
 import 'widgets/hatch_overlay.dart';
 import 'widgets/incubator_slots.dart';
 import 'widgets/storage_grid.dart';
 
 /// たまご画面（SCREEN_FLOWS §3）。育成枠3 + 保管枠 + 孵化演出 + 色違いキラリ。
+///
+/// 0020（1.4.0）: 育成枠の卵はどれも毎日育つ。たまごの入口（「たまごを手に入れる」シート）と、
+/// プレミアムたまご便の受け取りの案内をここに置く。
 ///
 /// 5状態:
 ///   * ローディング: AsyncValue.loading → 巣リング型スケルトン。
@@ -87,7 +98,10 @@ class _EggsBody extends ConsumerWidget {
     // 孵化したばかりでまだ図鑑へ送っていない Mofi（あればステージに残す）。
     final pending = ref.watch(pendingHatchProvider);
 
-    // 完全に空（保管も育成も無し）→ クエスト誘導の空状態（SCREEN_FLOWS §3）。
+    // 画面の無い場所で届いたたまご（前日分の確定・はじめの補充）を知らせる。
+    if (ref.watch(eggArrivalNoticeProvider) > 0) _announceArrivedEggs(context);
+
+    // 完全に空（保管も育成も無し）→ たまごの入手へ誘導する空状態（SCREEN_FLOWS §3）。
     // 最後の卵を孵化した直後（新しい卵を付与できなかった場合）は、孵化した子を
     // ステージに残すほうを優先する（空表示で隠さない）。
     if (state.isCompletelyEmpty && pending == null) {
@@ -97,9 +111,10 @@ class _EggsBody extends ConsumerWidget {
           Expanded(
             child: EmptyState(
               message: 'まだ卵がありません',
-              subMessage: 'クエストやポイントで卵を手に入れよう。',
-              ctaLabel: 'クエストへ',
-              onCta: () => context.go(AppTab.quests.path),
+              subMessage: '減らせた日スタンプやクエストで、たまごが手に入ります。',
+              ctaLabel: 'たまごを手に入れる',
+              onCta: () =>
+                  _openGetEggSheet(context, ref, EggSupplyEntry.emptyState),
             ),
           ),
         ],
@@ -135,11 +150,32 @@ class _EggsBody extends ConsumerWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text('育成枠', style: AppType.bodyStrong),
-                      const SizedBox(height: AppSpace.md),
+                      // 加入中で、受け取れるたまご便があるときだけ出る。
+                      const _PremiumEggArrival(),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text('育成枠', style: AppType.bodyStrong),
+                          ),
+                          // たまごの入口（常設）。空き枠を押しても同じシートが開く。
+                          _GetEggButton(
+                            onPressed: () => _openGetEggSheet(
+                              context,
+                              ref,
+                              EggSupplyEntry.button,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: AppSpace.sm),
                       IncubatorSlots(
                         state: state,
                         onSelectSlot: (egg) => _openDetail(context, ref, egg),
+                        onTapEmptySlot: () => _openGetEggSheet(
+                          context,
+                          ref,
+                          EggSupplyEntry.slot,
+                        ),
                       ),
                     ],
                   ),
@@ -164,7 +200,10 @@ class _EggsBody extends ConsumerWidget {
                     onPreviewHatch: () => _previewHatch(context),
                   )
                 else
-                  _NoActiveEggPanel(pooledPoints: state.pooledPoints),
+                  _NoActiveEggPanel(
+                    pooledPoints: state.pooledPoints,
+                    hasIncubating: !state.hasNoIncubating,
+                  ),
 
                 // ③ 以降は従来どおり余白付きのカード群。
                 Padding(
@@ -222,6 +261,54 @@ class _EggsBody extends ConsumerWidget {
           onGoToDex: () => navigator.maybePop(),
           onShare: (_) async {},
         ),
+      ),
+    );
+  }
+
+  /// 「たまごが◯個届きました」を1回だけ出し、合図を 0 に戻す。
+  void _announceArrivedEggs(BuildContext context) {
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    final container = ProviderScope.containerOf(context, listen: false);
+    // 描画の途中では provider を書き換えられないので、このフレームのあとに出す。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final notice = container.read(eggArrivalNoticeProvider.notifier);
+      final count = notice.state;
+      // 同じフレームで2回描かれたときは、先の1回がもう出している。
+      if (count <= 0) return;
+      notice.state = 0;
+      messenger?.showSnackBar(
+        SnackBar(content: Text(eggsArrivedMessage(count))),
+      );
+    });
+  }
+
+  /// 「たまごを手に入れる」シートを開く。[entry] は開いた場所（[EggSupplyEntry] / 計測用）。
+  void _openGetEggSheet(BuildContext context, WidgetRef ref, String entry) {
+    ref.read(analyticsProvider).capture(
+      AnalyticsEvents.eggSupplySheetOpened,
+      properties: {AnalyticsProps.source: entry},
+    );
+    // 開くたびに読み直す（「次は ◯日後」やスタンプの数は、時間がたつと変わる）。
+    unawaited(ref.read(eggSupplyControllerProvider.notifier).refresh());
+    final router = GoRouter.maybeOf(context);
+    // 卵の詳細シートと同じく、画面全体（root navigator）に重ね、上に閉じられる余白を残す。
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      isScrollControlled: true,
+      constraints: detailSheetConstraints(context),
+      builder: (sheetContext) => GetEggSheet(
+        // 別の画面へ進むときは、シートを閉じてから開く（戻るとたまごタブに戻る）。
+        onOpenPaywall: () {
+          Navigator.of(sheetContext).pop();
+          router?.push(PaywallScreen.pathWithSource(PaywallSource.eggSheet));
+        },
+        onOpenOdds: () {
+          Navigator.of(sheetContext).pop();
+          router?.push(EggOddsScreen.pathWithSource(EggOddsSource.eggSheet));
+        },
       ),
     );
   }
@@ -423,6 +510,14 @@ class _EggsBody extends ConsumerWidget {
         ),
       ),
     );
+
+    // 0020: 最初の孵化のあとに届く「はじめの補充」。演出を閉じてから知らせる
+    // （演出の最中に出すと、演出の下に隠れたまま消える）。
+    if (hatched.welcomeEggs > 0) {
+      messenger.showSnackBar(
+        SnackBar(content: Text(eggsArrivedMessage(hatched.welcomeEggs))),
+      );
+    }
   }
 
   /// 孵化の計測を送り、図鑑を読み直して演出の材料（進化段階など）をそろえる。
@@ -449,6 +544,16 @@ class _EggsBody extends ConsumerWidget {
       analytics.capture(
         AnalyticsEvents.dexRegistered,
         properties: {AnalyticsProps.mofiRarity: hatched.species.rarity.wire},
+      );
+    }
+    if (hatched.welcomeEggs > 0) {
+      // 0020: 最初の孵化のあとの「はじめの補充」（入手元と個数だけを送る）。
+      analytics.capture(
+        AnalyticsEvents.eggAcquired,
+        properties: {
+          AnalyticsProps.eggSource: EggSources.welcome,
+          AnalyticsProps.count: hatched.welcomeEggs,
+        },
       );
     }
 
@@ -531,7 +636,7 @@ class _EggStageState extends State<_EggStage> {
     return Semantics(
       button: true,
       container: true,
-      label: '育成中の卵の詳細を開く',
+      label: 'ホームに表示している卵の詳細を開く',
       child: GestureDetector(
         onTap: widget.onTap,
         child: SizedBox(
@@ -934,23 +1039,136 @@ class _StorageUpsell extends ConsumerWidget {
   }
 }
 
-/// アクティブ卵が無い（空枠誘導 / §5-2 空状態）。
+/// メインの卵（ホームに出す卵）がいない（空枠誘導 / §5-2 空状態）。
+///
+/// 育成枠に卵が残っているのにメインがいないのは、古いデータのときだけ
+/// （孵化と「保管庫に戻す」は、残りの卵をメインにする）。
 class _NoActiveEggPanel extends StatelessWidget {
-  const _NoActiveEggPanel({required this.pooledPoints});
+  const _NoActiveEggPanel({
+    required this.pooledPoints,
+    required this.hasIncubating,
+  });
+
   final int pooledPoints;
+
+  /// 育成枠に卵があるか（あるなら「ホームに出す卵を選ぶ」案内にする）。
+  final bool hasIncubating;
 
   @override
   Widget build(BuildContext context) {
+    final String footer;
+    if (hasIncubating) {
+      footer = '育成枠のたまごを押して「ホームに表示する」を選んでください。';
+    } else if (pooledPoints > 0) {
+      footer = '$pooledPoints pt ためてあるよ。卵をセットすると使えます。';
+    } else {
+      footer = '保管庫のたまごを押すと、育成枠に入れられます。';
+    }
     return NestPanel(
       diameter: 160,
       subject: const EmptyNestEgg(),
-      caption: Text('育てる卵を選ぼう', style: AppType.title),
+      caption: Text(
+        hasIncubating ? 'ホームに出すたまごを選ぼう' : '育成枠にたまごを入れよう',
+        style: AppType.title,
+      ),
       footer: Text(
-        pooledPoints > 0
-            ? '$pooledPoints pt ためてあるよ。卵をセットすると使えます。'
-            : '保管庫の卵を育成枠にセットしてください。',
+        footer,
         style: AppType.caption,
         textAlign: TextAlign.center,
+      ),
+    );
+  }
+}
+
+/// たまごタブの常設の入口（「たまごを手に入れる」シートを開く）。
+class _GetEggButton extends StatelessWidget {
+  const _GetEggButton({required this.onPressed});
+
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextButton.icon(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(
+        foregroundColor: AppColors.primaryDeep,
+        // 見出しの行を高くしすぎない（主役ステージを下へ押し出さない）。
+        minimumSize: const Size(0, 40),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm),
+      ),
+      icon: const Icon(Icons.add_circle_outline_rounded, size: 18),
+      label: const Text('たまごを手に入れる'),
+    );
+  }
+}
+
+/// プレミアムたまご便が届いているときの案内（たまごタブの上）。
+///
+/// 出すのは、サーバーが加入中と判定していて、受け取れるたまごがあるときだけ。
+/// 受け取りはサーバーの RPC が確定する（[EggSupplyController.claimPremiumEggs]）。
+class _PremiumEggArrival extends ConsumerStatefulWidget {
+  const _PremiumEggArrival();
+
+  @override
+  ConsumerState<_PremiumEggArrival> createState() => _PremiumEggArrivalState();
+}
+
+class _PremiumEggArrivalState extends ConsumerState<_PremiumEggArrival> {
+  bool _busy = false;
+
+  Future<void> _claim() async {
+    if (_busy) return;
+    // 結果は画面の下に出す。押した場所が作り直されても出せるよう、先に取っておく。
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _busy = true);
+    String message;
+    try {
+      final result = await ref
+          .read(eggSupplyControllerProvider.notifier)
+          .claimPremiumEggs(source: PremiumEggClaimSource.eggsTab);
+      message = premiumEggClaimNotice(result).message;
+    } on Failure catch (f) {
+      message = f.message;
+    } catch (_) {
+      message = 'うまくいきませんでした。もう一度お試しください。';
+    }
+    messenger.showSnackBar(SnackBar(content: Text(message)));
+    if (mounted) setState(() => _busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final premium = ref.watch(eggSupplyControllerProvider).valueOrNull?.premium;
+    if (premium == null || !premium.hasPending) return const SizedBox.shrink();
+    final isOnline = ref.watch(isOnlineProvider);
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: AppSpace.md),
+      child: Container(
+        padding: const EdgeInsets.all(AppSpace.md),
+        decoration: const BoxDecoration(
+          color: AppColors.primarySoft,
+          borderRadius: AppRadius.lgR,
+        ),
+        child: Row(
+          children: [
+            const PremiumEggBadge(size: 28),
+            const SizedBox(width: AppSpace.sm),
+            Expanded(
+              child: Text(
+                'プレミアムたまごが${premium.pending}個届いています',
+                style: AppType.bodyStrong,
+              ),
+            ),
+            const SizedBox(width: AppSpace.sm),
+            SupplyActionButton(
+              label: '受け取る',
+              busy: _busy,
+              onPressed: isOnline ? _claim : null,
+            ),
+          ],
+        ),
       ),
     );
   }

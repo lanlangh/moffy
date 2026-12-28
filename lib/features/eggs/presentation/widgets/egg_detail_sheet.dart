@@ -6,10 +6,14 @@ import '../../../../core/widgets/common_widgets.dart';
 import '../../../../core/widgets/nest_panel.dart';
 import '../../domain/egg_models.dart';
 import '../egg_visuals.dart';
+import 'egg_supply_widgets.dart';
 
 /// 卵詳細シート（SCREEN_FLOWS §3）。
-/// 成長進捗（0018: 0/100/200/300/500pt の5段階）+ アクティブ切替 + 枠入替 + 孵化CTA。
+/// 成長進捗（0018: 0/100/200/300/500pt の5段階）+ ホームに出す卵の切替 + 枠入替 + 孵化CTA。
 /// S1（しろいたまご）はレア度を隠す（「なぞのたまご」 / §4-4）。
+///
+/// 0020: 育成枠の卵はどれも毎日育つ。切り替えるのは「ホームに表示する卵」（メインの卵）だけ。
+/// プレミアムたまごには札を出す（入手元の表示。白い卵のあいだもレア度は隠したまま）。
 class EggDetailSheet extends StatelessWidget {
   const EggDetailSheet({
     super.key,
@@ -71,9 +75,18 @@ class EggDetailSheet extends StatelessWidget {
                     stage: stage,
                     strong: egg.isStrongGlow(params),
                   ),
-                  caption: Text(
-                    stage.hidesRarity ? '謎の卵' : '${egg.rarity.label}の卵',
-                    style: AppType.title,
+                  caption: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        stage.hidesRarity ? '謎の卵' : '${egg.rarity.label}の卵',
+                        style: AppType.title,
+                      ),
+                      if (egg.isPremiumEgg) ...[
+                        const SizedBox(height: AppSpace.xs),
+                        const PremiumEggChip(),
+                      ],
+                    ],
                   ),
                   footer: Column(
                     children: [
@@ -93,6 +106,13 @@ class EggDetailSheet extends StatelessWidget {
                       ),
                     ],
                   ),
+                ),
+                const SizedBox(height: AppSpace.md),
+                // この卵がいま育っているか（育成枠なら毎日育つ / 保管庫では育たない）。
+                Text(
+                  _growthNote(inIncubator: inIncubator, isMain: egg.isActive),
+                  style: AppType.caption,
+                  textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: AppSpace.xl),
 
@@ -114,8 +134,11 @@ class EggDetailSheet extends StatelessWidget {
                 else if (inIncubator && !egg.isActive)
                   SizedBox(
                     width: double.infinity,
-                    child:
-                        PrimaryButton(label: 'この卵を育てる', onPressed: onSetActive),
+                    child: PrimaryButton(
+                      label: 'ホームに表示する',
+                      icon: Icons.home_rounded,
+                      onPressed: onSetActive,
+                    ),
                   ),
 
                 if (state.isOffline && canHatch) ...[
@@ -158,6 +181,13 @@ class EggDetailSheet extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 卵がいま育っているかのひとこと。
+String _growthNote({required bool inIncubator, required bool isMain}) {
+  if (!inIncubator) return '保管庫のたまごは育ちません。育成枠に入れると毎日育ちます。';
+  if (isMain) return 'ホームに表示しているたまごです。育成枠のたまごは、どれも毎日育ちます。';
+  return '育成枠のたまごは、どれも毎日育ちます。';
 }
 
 /// ボトムシート上端のつまみ。

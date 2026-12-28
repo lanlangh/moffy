@@ -13,7 +13,7 @@ name: DB SQL Test
 #      auth.users・auth.uid()・既定権限）を作る ← 本番には絶対に流さない
 #   3. 0001〜 を順に適用（0006 のトリガーも auth.users があるので動く）
 #   4. permission_check.sql（権限グリッド）・egg_pacing_check.sql（0018 の仕様）・
-#      quest_claimable_check.sql（0019 の仕様）を実行
+#      quest_claimable_check.sql（0019 の仕様）・egg_economy_check.sql（0020 の仕様）を実行
 #      → 期待と違えば raise exception で落ちる
 #
 # ⚠️ Secrets は一切使わない（接続先は CI の中のコンテナだけ）。本番の URL を渡してはいけない。
@@ -22,11 +22,13 @@ on:
     branches: [main]
     paths:
       - 'supabase/**'
+      - 'tools/db/**'
       - '.github/workflows/db-sql-test.yml'
   pull_request:
     branches: [main]
     paths:
       - 'supabase/**'
+      - 'tools/db/**'
       - '.github/workflows/db-sql-test.yml'
   workflow_dispatch:
 
@@ -72,6 +74,12 @@ jobs:
           python3 tools/db/gen_migration_0019.py
           git diff --exit-code -- supabase/migrations/0019_quest_claimable.sql
 
+      # 0020 も同じ（0005 / 0009 / 0010 / 0016 / 0018 の関数を機械抽出して置換している）。
+      - name: Generated migration is in sync (0020)
+        run: |
+          python3 tools/db/gen_migration_0020.py
+          git diff --exit-code -- supabase/migrations/0020_egg_economy.sql
+
       - name: Bootstrap (Supabase 相当の土台 / ローカル専用)
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/local_auth_stub.sql
 
@@ -88,6 +96,16 @@ jobs:
       - name: Verify script passes (supabase/verify/0019_applied.sql)
         run: psql -v ON_ERROR_STOP=1 -f supabase/verify/0019_applied.sql
 
+      - name: Verify script passes (supabase/verify/0020_applied.sql)
+        run: psql -v ON_ERROR_STOP=1 -f supabase/verify/0020_applied.sql
+
+      # 0020 は再適用しても壊れないこと（add column if not exists / create or replace /
+      # on conflict do nothing）。本番の適用ワークフローをやり直したときと同じ状況。
+      - name: Migration 0020 is re-runnable
+        run: |
+          psql -v ON_ERROR_STOP=1 -q -f supabase/migrations/0020_egg_economy.sql
+          psql -v ON_ERROR_STOP=1 -f supabase/verify/0020_applied.sql
+
       - name: Permission grid (permission_check.sql)
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/permission_check.sql
 
@@ -96,6 +114,9 @@ jobs:
 
       - name: Quest claimable spec (quest_claimable_check.sql)
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/quest_claimable_check.sql
+
+      - name: Egg economy spec (egg_economy_check.sql)
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/egg_economy_check.sql
 
       - name: Drop distribution (distribution_check.sql)
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/distribution_check.sql
